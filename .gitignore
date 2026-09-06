@@ -14,3 +14,7 @@ backend/uploads/*
 !backend/uploads/pdfs/
 backend/uploads/pdfs/*
 !backend/uploads/pdfs/.gitkeep
+
+# Browser validation artifacts
+playwright-report/
+test-results/

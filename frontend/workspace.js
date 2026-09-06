@@ -80,6 +80,8 @@ function renderLibrary() {
   source.innerHTML = '<option value="">All sources</option>' + sourceOptions(quotes).map(([id, title]) => `<option value="${html(id)}">${html(title)}</option>`).join('');
   tag.innerHTML = '<option value="">All keywords</option>' + [...new Set(quotes.flatMap(q => q.tags || []))].sort().map(t => `<option>${html(t)}</option>`).join('');
   source.value = oldSource; tag.value = oldTag;
+  if (source.selectedIndex < 0) source.value = '';
+  if (tag.selectedIndex < 0) tag.value = '';
   const render = () => {
     const visible = quotes.filter(q => quoteMatches(q, search.value, source.value, tag.value));
     $('[data-library-count]').textContent = `${visible.length} ${visible.length === 1 ? 'quote' : 'quotes'}`;
@@ -120,7 +122,12 @@ export function openQuoteDialog(existing = null) {
     form.elements.tags.value = (existing?.tags || []).join(', ');
     let result = null;
     dialog.querySelectorAll('[data-cancel]').forEach(button => button.onclick = () => dialog.close());
-    dialog.addEventListener('close', () => { dialog.remove(); previousFocus?.focus(); resolve(result); }, { once: true });
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      const focusTarget = previousFocus?.isConnected ? previousFocus : $('[data-source-pane].is-open [data-source-search]') || $('[data-new-quote]') || $('.ProseMirror');
+      focusTarget?.focus();
+      resolve(result);
+    }, { once: true });
     form.onsubmit = async event => {
       event.preventDefault();
       const submit = form.querySelector('[type=submit]');
@@ -212,7 +219,11 @@ function bindActions() {
       } else if (button.dataset.renameDocument) renameDocument(button.dataset.renameDocument);
       else if (button.matches('[data-backup-writing]')) await exportBackup();
       else if (button.matches('[data-export-library]')) {
-        const content = { type: 'doc', content: quotes.map(q => ({ type: 'sourcedQuote', attrs: sourceSnapshot(q) })) };
+        const content = { type: 'doc', content: quotes.flatMap(q => [
+          { type: 'sourcedQuote', attrs: sourceSnapshot(q) },
+          ...(q.note ? [{ type: 'paragraph', content: [{ type: 'text', text: `Note: ${q.note}` }] }] : []),
+          ...((q.tags || []).length ? [{ type: 'paragraph', content: [{ type: 'text', text: `Keywords: ${q.tags.join(', ')}` }] }] : []),
+        ]) };
         download('quotebook-quotes.md', documentMarkdown({ title: 'Quote library', content }));
       }
     } catch (error) { button.disabled = false; status(error); }

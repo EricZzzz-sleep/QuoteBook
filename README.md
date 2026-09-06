@@ -1,33 +1,26 @@
 # QuoteBook
 
-QuoteBook helps students turn class PDFs into searchable evidence. It gives you one quiet place to keep readings, remember where you stopped, save important passages, add your own notes, and reuse those quotes when it is time to write, review, or discuss.
+QuoteBook is a personal writing notebook for bringing quotes and notes from different texts into the same draft. Open your writing desk, start a document, and keep a searchable quote library alongside your own words.
 
-Its main function is simple: upload a PDF, read it in QuoteBook, highlight passages you want to remember, save them as quote notes with keywords, and come back later to search or export those notes by book, page, or idea.
-
-I made QuoteBook for students in reading-heavy classes, especially when a sentence might matter again later in an essay, exam, seminar, or discussion post. Instead of leaving useful thoughts scattered across PDF comments, screenshots, sticky notes, and half-remembered page numbers, QuoteBook keeps the evidence and your thinking together.
-
-QuoteBook is intentionally not trying to be a full PDF editor, citation manager, handwriting notebook, mind-map tool, or classroom discussion platform. Its strength is narrower: read the PDF, save the evidence, tag the idea, and find it again fast.
+Save passages from uploaded PDFs or paste a quote from anywhere with its source information. Add your own annotations and keywords, then insert a passage into your writing with its citation attached. You can follow PDF citations back to the original page and return to the same draft.
 
 ## Features
 
-- Upload PDF books to your own shelf.
-- Open a book in the browser reader and return to the page where you left off.
-- Jump straight to any page by typing the page number.
-- Select a passage and save it as a quote note with optional keywords.
-- Search every saved quote by quote text, side note, book title, page, or keyword.
-- Click keyword chips to gather related evidence across different books.
-- Create assignment projects and collect quotes for essays, exams, or discussions.
-- Export all evidence or one assignment project as Markdown.
-- Export a local JSON backup of reading metadata and saved quote notes.
-- Mark quotes as new, learning, or mastered for lightweight review.
-- Track active reading time, pages read, and quotes saved each day.
-- Set a daily page goal and see how much reading is left for the day.
-- Set a finish date for a book and see how many pages you need to read per day.
-- Review saved quotes by book and by page.
-- Manage and delete quotes when your notes change.
-- Export a book's saved quotes as a PDF.
-- Export all quotes for a keyword as a Markdown evidence brief.
-- Keep working through browser storage if the Django backend is not running.
+- Write notes and drafts without uploading a PDF.
+- Format documents with headings, bold, italic, links, lists, and blockquotes, with undo and redo.
+- Search documents by title and content on the writing desk.
+- Capture quotes from PDFs or paste passages with optional source title, author, and page.
+- Edit quote text, annotations, keywords, and page information with explicit Save and Cancel controls.
+- Search and filter quotes across sources while writing; view all quotes or those used in the current document.
+- Insert sourced quote blocks at your writing position. Existing copies stay unchanged when a library quote is edited or removed; **Update from source** explicitly refreshes a copy.
+- Open a cited PDF page and return to your draft, with its writing position preserved.
+- Save drafts automatically, with local recovery copies and retry controls when a backend save fails.
+- Export formatted documents or the quote library, including annotations, as Markdown.
+- Export a JSON backup containing documents, quote snapshots, manual quotes, existing projects, and reading metadata. PDF files are not included.
+- Continue using your PDF shelf, saved page positions, quote capture, and per-book quote PDF export.
+- Use the source panel as a keyboard-accessible drawer on small screens.
+
+Existing assignment projects become documents once, preserving their collected quote order. The original project data remains in browser storage. Reading goals and review-status controls are no longer shown; historical reading data and bookmarks remain intact.
 
 ## Download QuoteBook
 
@@ -113,11 +106,12 @@ cd backend
 
 ## Main Pages
 
-- Dashboard: `http://localhost:8000/`
+- Writing desk: `http://localhost:8000/`
+- Document editor: opened from the writing desk (`editor.html?id=…`)
 - Shelf: `http://localhost:8000/shelf.html`
-- Notes: `http://localhost:8000/notes.html`
-- Study: `http://localhost:8000/study.html`
-- Book quotes: opened from the Notes page
+- Quote library: `http://localhost:8000/notes.html`
+- Old Study links redirect to the writing desk.
+- Book quotes: opened from the PDF reader
 - PDF reader: opened from Shelf or a quote link
 
 ## Storage Notes
@@ -130,32 +124,38 @@ If the backend is unavailable, the frontend falls back to browser IndexedDB stor
 
 Uploaded PDFs are ignored by git except for `.gitkeep`, so local reading files do not become project changes.
 
+## Editor Development
+
+The editor uses Tiptap 3 with a locally bundled custom quote block. The generated `frontend/assets/editor.bundle.js` is checked in so serving `frontend/` works without a runtime CDN dependency for the editor.
+
+After changing `frontend/editor-source.js` or its imported helpers:
+
+```bash
+npm ci
+npm run build:editor
+npm run check:frontend
+```
+
+Commit the rebuilt bundle with its source changes. Desktop builds rebuild the editor automatically before packaging the backend. The PDF reader retains its existing PDF.js and OCR dependencies.
+
+## Document Storage and Recovery
+
+Desktop and Django installations save documents and manual quotes in SQLite. Browser-only installations use new stores in the existing IndexedDB notebook; uploaded PDFs and saved captures keep their existing storage and IDs.
+
+The editor writes a recovery copy on each change before sending serialized backend saves after a short pause. If the server is unavailable, the document stays bound to the same backend ID and its recovery copy survives a reload. Use **Retry** when the server returns. A revision conflict preserves your local draft and offers **Save a copy**, rather than replacing the other version. If browser storage itself fails, keep the page open and export the draft.
+
+Browser-only documents remain on their original browser origin. There is no cloud sync or cross-device collaboration. Keep the same hostname and port to return to the same browser notebook.
+
 ## Testing
 
-Backend tests:
-
 ```bash
-cd backend
-python3 manage.py test books
+.venv/bin/python backend/manage.py test books
+npm run check:frontend
+npx playwright install chromium
+npm run test:browser
 ```
 
-Frontend syntax check:
-
-```bash
-node --check frontend/app.js
-```
-
-## Frontend Smoke Checklist
-
-- Upload a PDF and confirm it opens in the reader.
-- Jump pages with the page number input.
-- Save a quote with a side note and keywords.
-- Confirm recent keyword suggestions appear when saving another quote.
-- Delete a quote from the reader Page Quotes panel without refreshing.
-- Open Notes, search across all books, click a keyword chip, and export a keyword brief.
-- Open one book's Quotes page, use Manage Quotes, and export a quote PDF.
-- Open Study, set a daily page goal, set a book finish date, and confirm daily reading activity appears.
-- Check Shelf and Reader layouts on a narrow mobile viewport.
+The browser suite launches Django with a disposable data directory, leaving your personal library untouched. It covers cross-text writing, rich formatting, source navigation, manual/PDF quote edits, snapshot preservation, autosave failure and conflict recovery, legacy project conversion, export, mobile layouts, and accessibility. To use an installed Chrome instead of Playwright Chromium, set `PLAYWRIGHT_CHANNEL=chrome`.
 
 ## My Contribution
 
@@ -169,7 +169,6 @@ node --check frontend/app.js
 
 ## Future Improvements
 
-- Smarter trend charts and weekly reading recommendations.
-- Backup and restore for the local notebook.
-- Optional account sync after the single-user notebook is stable.
-- Lightweight browser smoke tests for the frontend flows.
+- Import web articles as sources.
+- Compare full texts side by side.
+- Restore complete notebook backups, including PDF files.

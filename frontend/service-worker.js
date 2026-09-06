@@ -1,4 +1,4 @@
-const CACHE_NAME = "writing-notebook-v6";
+const CACHE_NAME = "writing-notebook-v7";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -50,6 +50,15 @@ self.addEventListener("fetch", (event) => {
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         return response;
       })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html")))
+      .catch(async () => {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        // IDs and page positions live in the URL; the cached page is shared.
+        if (url.origin === self.location.origin) {
+          const page = await caches.match(url.origin + url.pathname);
+          if (page) return page;
+        }
+        return Response.error();
+      })
   );
 });

@@ -82,7 +82,7 @@ export function documentMarkdown(document) {
       for (const mark of node.marks || []) {
         if (mark.type === 'bold') text = `**${text}**`;
         if (mark.type === 'italic') text = `*${text}*`;
-        if (mark.type === 'link' && /^(https?:|mailto:)/i.test(mark.attrs?.href || '')) text = `[${text}](${mark.attrs.href.replace(/[()\s]/g, c => encodeURIComponent(c))})`;
+        if (mark.type === 'link' && /^(https?:|mailto:)/i.test(mark.attrs?.href || '')) text = `[${text}](${mark.attrs.href.replace(/[()\s]/g, c => c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c))})`;
       }
       return text;
     }
@@ -126,7 +126,7 @@ export class WritingStore {
       const records = response[responseKey];
       const remoteIds = new Set(records.map(r => r.id));
       for (const remote of records) {
-        await update(storeName, remote.id, current => current?.dirty ? current : ({ ...remote, storageMode: 'backend', remoteRevision: remote.revision || 0, localVersion: 0, dirty: false }));
+        await update(storeName, remote.id, current => (current?.dirty || current?.storageMode === 'browser' || (current?.remoteRevision || 0) > (remote.revision || 0)) ? current : ({ ...remote, storageMode: 'backend', remoteRevision: remote.revision || 0, localVersion: 0, dirty: false }));
       }
       for (const cached of local) {
         if (cached.storageMode === 'backend' && !cached.dirty && !remoteIds.has(cached.id)) await transact(storeName, 'readwrite', s => s.delete(cached.id));
@@ -197,7 +197,8 @@ export class WritingStore {
     for (const project of projects.filter(p => p?.id && p?.name)) {
       const marker = `project:${project.id}`;
       if (await transact('writingMeta', 'readonly', s => s.get(marker))) continue;
-      const content = (project.quoteRefs || []).map(ref => {
+      const content = (Array.isArray(project.quoteRefs) ? project.quoteRefs : []).map(value => {
+        const ref = value || {};
         const key = `pdf:${ref.bookId}:${ref.quoteId}`;
         const quote = quoteMap.get(key);
         return { type: 'sourcedQuote', attrs: quote ? sourceSnapshot(quote) : { key, kind: 'pdf', bookId: String(ref.bookId || ''), quoteId: String(ref.quoteId || ''), quote: '[Source no longer available]', sourceTitle: 'Missing source', author: '', page: null, note: '', missing: true } };
@@ -220,4 +221,3 @@ export function sourceOptions(records) {
   return [...new Map(records.map(q => [q.kind === 'pdf' ? `pdf:${q.bookId}` : `manual:${q.sourceTitle || ''}`, q.sourceTitle || 'Untitled source'])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]));
 }
-

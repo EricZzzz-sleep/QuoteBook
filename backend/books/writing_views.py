@@ -26,7 +26,7 @@ def valid_content(value):
         attrs = node.get("attrs", {})
         if not isinstance(attrs, dict):
             return False
-        if node["type"] == "text" and not isinstance(node.get("text"), str):
+        if node["type"] == "text" and (not isinstance(node.get("text"), str) or not node["text"]):
             return False
         if node["type"] == "heading" and attrs.get("level") not in (2, 3):
             return False
@@ -50,7 +50,20 @@ def valid_content(value):
                 if not isinstance(href, str) or urlsplit(href).scheme.lower() not in {"https", "http", "mailto"}:
                     return False
         children = node.get("content", [])
-        return isinstance(children, list) and all(visit(child, depth + 1) for child in children)
+        if not isinstance(children, list) or not all(visit(child, depth + 1) for child in children):
+            return False
+        kind = node["type"]
+        child_types = [child["type"] for child in children]
+        blocks = {"paragraph", "heading", "bulletList", "orderedList", "blockquote", "sourcedQuote"}
+        if kind in {"doc", "blockquote"}:
+            return bool(children) and all(child in blocks for child in child_types)
+        if kind == "listItem":
+            return bool(children) and child_types[0] == "paragraph" and all(child in blocks for child in child_types)
+        if kind in {"bulletList", "orderedList"}:
+            return bool(children) and all(child == "listItem" for child in child_types)
+        if kind in {"paragraph", "heading"}:
+            return all(child in {"text", "hardBreak"} for child in child_types)
+        return not children
 
     try:
         return visit(value)

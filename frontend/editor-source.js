@@ -9,6 +9,7 @@ export async function mountEditor(context) {
   const id = new URLSearchParams(location.search).get('id');
   let documentRecord = id ? await store.getDocument(id) : null;
   if (!documentRecord) {
+    $('.editor-topbar').hidden = true;
     $('[data-editor-layout]').hidden = true;
     $('[data-editor-missing]').hidden = false;
     return null;
@@ -202,6 +203,8 @@ export async function mountEditor(context) {
     sourceFilter.innerHTML = '<option value="">All sources</option>' + sourceOptions(getQuotes()).map(([key, name]) => `<option value="${html(key)}">${html(name)}</option>`).join('');
     tagFilter.innerHTML = '<option value="">All keywords</option>' + [...new Set(getQuotes().flatMap(q => q.tags || []))].sort().map(tag => `<option>${html(tag)}</option>`).join('');
     sourceFilter.value = source; tagFilter.value = tag;
+    if (sourceFilter.selectedIndex < 0) sourceFilter.value = '';
+    if (tagFilter.selectedIndex < 0) tagFilter.value = '';
     renderSourceResults();
     // Refresh availability controls without changing any quote snapshots or document content.
     for (const figure of document.querySelectorAll('.sourced-quote')) {

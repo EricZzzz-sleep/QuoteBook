@@ -13,7 +13,8 @@
     "build:mac:x64": "npm run icons && npm run build:backend && (electron-builder --mac dmg --x64 --publish never || if [ -z \"$MAC_CERTIFICATE\" ] && [ -z \"$CSC_LINK\" ]; then MAC_ARCH=x64 bash scripts/create_mac_dmg_fallback.sh; else exit 1; fi)",
     "build:win": "npm run icons && npm run build:backend && electron-builder --win nsis --publish never",
     "build:editor": "node scripts/build_editor.js",
-    "check:frontend": "node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js"
+    "check:frontend": "node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
+    "test:browser": "npm run build:editor && playwright test"
   },
   "build": {
     "appId": "com.quotebook.app",
@@ -57,6 +58,8 @@
   },
   "devDependencies": {
     "@electron/notarize": "^2.5.0",
+    "@playwright/test": "1.63.0",
+    "axe-core": "4.13.0",
     "electron": "^33.4.11",
     "electron-builder": "^25.1.8",
     "esbuild": "0.28.2"

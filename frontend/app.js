@@ -2278,7 +2278,7 @@ async function renderShelf(loadedBooks) {
   }
 
   if (!books.length) {
-    grid.innerHTML = `<div class="empty-library"><strong>Room for your first reading.</strong><p>Add a PDF and we’ll keep your place, your quotes, and your notes together.</p><button class="primary-action" type="button" data-upload-pdf>Add a reading</button><br><a class="text-link" href="notes.html">Explore example notes <span aria-hidden="true">↗</span></a></div>`;
+    grid.innerHTML = `<div class="empty-library"><strong>Room for your first reading.</strong><p>Add a PDF and we’ll keep your place, your quotes, and your notes together.</p><button class="primary-action" type="button" data-upload-pdf>Add a reading</button><br><a class="text-link" href="notes.html">Open your quote library <span aria-hidden="true">↗</span></a></div>`;
     fitSidebarText();
     return;
   }
@@ -2418,7 +2418,7 @@ async function renderQuotesPage() {
     title.textContent = "Book not found";
     meta.textContent = "This book could not be loaded.";
     search.disabled = true;
-    renderEmptyState(list, "Go back to Notes and choose another book.", "Book not found");
+    renderEmptyState(list, "Return to your shelf and choose another book.", "Book not found");
     return;
   }
 
@@ -2436,7 +2436,7 @@ async function renderQuotesPage() {
       : notes;
 
     if (!notes.length) {
-      renderEmptyState(list, "Open this reading and save useful passages for review.", "No quotes yet");
+      renderEmptyState(list, "Open this reading and save passages for your next draft.", "No quotes yet");
     } else if (!filtered.length) {
       renderEmptyState(list, "No quotes match that keyword.", "No matches");
     } else {
@@ -3081,10 +3081,10 @@ async function init() {
   bindShelfFilters();
   const books = await getSavedBooks();
   try {
-      await initializeWorkspace({ apiBase: API_BASE_URL, getSavedBooks, getBook, saveBook, showStatus, refreshCurrentPage, downloadTextFile, getNotebookBackupJson }, books);
+    await initializeWorkspace({ apiBase: API_BASE_URL, getSavedBooks, getBook, saveBook, showStatus, refreshCurrentPage, downloadTextFile, getNotebookBackupJson }, books);
     await renderShelf(books);
-      await renderQuotesPage();
-      await renderReader();
+    await renderQuotesPage();
+    await renderReader();
   } catch (error) {
     console.error(error);
     throw error;

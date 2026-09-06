@@ -2380,3 +2380,185 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* The writing desk and source-aware editor. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.text-button { min-height: 34px; padding: 5px 2px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 11px; text-decoration: underline; text-underline-offset: 4px; }
+.text-button:hover { color: var(--ink); }
+.loading-message { padding: 30px 0; color: var(--muted); }
+.desk-introduction { display: grid; grid-template-columns: minmax(0, 1fr) 240px; align-items: center; gap: 35px; padding: 34px 40px; margin: 0 0 40px; border: 1px solid #e2dccf; border-radius: 5px; background: #eeeade; }
+.desk-introduction h2 { margin: 15px 0; font-size: 31px; line-height: 1.35; letter-spacing: -.8px; }
+.desk-introduction p { margin: 0; color: #6e675c; font-size: 12px; line-height: 1.9; }
+.desk-paper-mark { position: relative; padding: 29px 24px; background: var(--surface-strong); border: 1px solid #dcd3c3; transform: rotate(4deg); box-shadow: -9px 9px 0 #ded6c5; }
+.desk-paper-mark > span { display: block; color: var(--muted); font-size: 8px; letter-spacing: .12em; }
+.desk-paper-mark strong { display: block; margin: 24px 0; font: 26px/1.45 "Literata", Georgia, serif; }
+.desk-paper-mark strong em { background: #eee0ba; font-weight: 400; }
+.desk-paper-mark i { display: block; height: 17px; border-block: 1px solid var(--line); }
+.document-section { min-width: 0; }
+.document-section .section-header { align-items: flex-end; }
+.list-count { margin-left: 13px; color: var(--muted); font: 11px "DM Sans", Arial, sans-serif; letter-spacing: 0; }
+.document-search { width: min(280px, 45%); }
+.document-list { border-top: 1px solid var(--line); }
+.document-row { display: flex; align-items: center; gap: 12px; padding: 24px 0; border-bottom: 1px solid var(--line); }
+.document-open { display: grid; grid-template-columns: 42px minmax(0, 1fr) 28px; flex: 1; gap: 15px; align-items: center; min-width: 0; color: inherit; text-decoration: none; }
+.document-mark { align-self: start; color: #9b8e77; font: 36px "Literata", Georgia, serif; }
+.document-open h2 { margin: 0 0 7px; font-size: 22px; overflow-wrap: anywhere; }
+.document-open p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.document-meta { color: var(--muted); font-size: 10px; }
+.document-arrow { font-size: 21px; color: var(--muted); }
+.document-open:hover h2, .document-open:hover .document-arrow { color: var(--accent); }
+.document-row > button { min-height: 32px; padding: 5px 9px; font-size: 10px; border-color: transparent; }
+.document-row > button:hover { border-color: var(--line); }
+.writing-empty { display: grid; justify-items: center; padding: 45px 25px; text-align: center; }
+.writing-empty-mark { margin-bottom: 17px; color: #9a8669; font: 44px/1 "Literata", Georgia, serif; }
+.writing-empty h2 { margin-bottom: 14px; font-size: 25px; }
+.writing-empty p { max-width: 430px; margin: 0 0 24px; color: var(--muted); font-size: 13px; line-height: 1.9; }
+.writing-empty .primary-action { display: inline-flex; gap: 20px; align-items: center; }
+.library-toolbar { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .8fr); gap: 18px; padding: 22px 0 30px; border-top: 1px solid var(--line); }
+.library-results-heading { display: flex; justify-content: space-between; gap: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.library-quote { padding: 28px 0; border-bottom: 1px solid var(--line); }
+.source-citation { color: var(--muted); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+.library-quote blockquote { margin: 17px 0 12px; max-width: 860px; font: 20px/1.8 "Literata", Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.quote-annotation { margin: 0 0 17px; color: var(--muted); font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.quote-footer, .quote-actions, .quote-keywords { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.quote-footer { justify-content: space-between; gap: 12px; }
+.quote-actions .ghost-action { min-height: 34px; font-size: 11px; padding: 7px 12px; }
+.quote-actions .text-link { padding-right: 15px; }
+.writing-dialog { width: min(590px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 28px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; background: var(--paper); box-shadow: 0 20px 60px #302e2933; }
+.writing-dialog::backdrop { background: #302e2973; }
+.writing-dialog form { display: grid; gap: 17px; }
+.writing-dialog .section-header { margin: 0; }
+.writing-dialog .field-label small { font-size: 10px; color: var(--muted); font-weight: 400; }
+.writing-dialog .quote-input { font: 16px/1.8 "Literata", Georgia, serif; }
+.quote-source-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 15px; }
+.dialog-close { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 3px; color: var(--muted); background: none; font-size: 24px; line-height: 1; }
+.dialog-close:hover { background: var(--surface); }
+.dialog-help { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.8; }
+.form-error { margin: 0; padding: 12px; border: 1px solid #cb9b8b; border-radius: 3px; color: #8d3827; background: #f5e7df; font-size: 12px; }
+.small-dialog { max-width: 430px; }
+.small-dialog h2 { margin: 0; }
+.editor-page { width: min(100%, 1600px); padding: 26px 30px 42px; }
+.editor-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding-bottom: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.editor-topbar > .text-link { color: var(--muted); }
+.editor-topbar .topbar-actions { margin-left: auto; }
+.editor-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 370px; color: var(--muted); font-size: 10px; }
+.editor-save [data-error="true"] { color: #943e2c; }
+.editor-save .text-button { font-size: 10px; }
+.editor-topbar .ghost-action, .editor-topbar .primary-action { min-height: 35px; font-size: 10px; padding: 8px 11px; }
+.writing-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 28px; align-items: start; }
+.writing-canvas { min-width: 0; min-height: calc(100vh - 140px); border: 1px solid var(--line); border-radius: 4px; background: var(--surface-strong); }
+.document-title { width: 100%; padding: 30px 30px 18px; border: 0; border-radius: 4px; color: var(--ink); background: transparent; font: 32px/1.4 "Literata", Georgia, serif; letter-spacing: -.8px; }
+.document-title:focus-visible { outline-offset: -5px; }
+.editor-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 10px 19px; border-block: 1px solid var(--line); background: #f8f5ee; }
+.editor-toolbar button { min-height: 32px; min-width: 30px; padding: 5px 8px; border: 0; border-radius: 3px; color: #665f53; background: transparent; font-size: 11px; }
+.editor-toolbar [data-format="blockquote"] { font: 24px/1 Georgia, serif; }
+.editor-toolbar [data-format="undo"], .editor-toolbar [data-format="redo"] { font-size: 19px; }
+.editor-toolbar button:hover, .editor-toolbar [aria-pressed="true"] { color: var(--accent); background: #eadfd0; }
+.toolbar-rule { height: 18px; width: 1px; margin: 0 4px; background: var(--line); }
+.ProseMirror { min-height: 470px; padding: 28px 32px 70px; font: 16px/1.9 "Literata", Georgia, serif; outline: none; overflow-wrap: anywhere; }
+.ProseMirror:focus-visible { outline: 1px solid #c8b89e; outline-offset: -5px; }
+.ProseMirror p { margin: 0 0 1em; }
+.ProseMirror p:last-child { margin-bottom: 0; }
+.ProseMirror > p:first-child:last-child:has(br:only-child)::before { content: attr(data-placeholder); }
+.ProseMirror:has(> p:first-child:last-child > br:only-child)::before { content: attr(data-placeholder); float: left; height: 0; max-width: 95%; color: #7d7364; font-style: italic; pointer-events: none; }
+.ProseMirror h2 { margin: 1.3em 0 .6em; font-size: 25px; }
+.ProseMirror h3 { margin: 1.2em 0 .6em; font-family: "Literata", Georgia, serif; font-size: 20px; font-weight: 500; }
+.ProseMirror a { color: var(--accent); text-decoration: underline; }
+.ProseMirror ul, .ProseMirror ol { padding-left: 1.5em; }
+.ProseMirror li p { margin: 0; }
+.ProseMirror blockquote { margin: 1.5em 0; padding-left: 20px; border-left: 2px solid #bba98c; color: #625a4b; }
+.ProseMirror .sourced-quote { margin: 24px 0; padding: 20px 22px 12px; border: 1px solid #e2d8c8; border-left: 3px solid #a7694e; border-radius: 3px; background: #f5f0e6; }
+.ProseMirror .sourced-quote.ProseMirror-selectednode { outline: 2px solid #b89570; outline-offset: 3px; }
+.sourced-quote .note-type { display: block; margin-bottom: 12px; color: #736553; font-family: "DM Sans", Arial, sans-serif; }
+.ProseMirror .sourced-quote blockquote { margin: 0 0 15px; padding: 0; border: 0; color: var(--ink); font: 17px/1.8 "Literata", Georgia, serif; white-space: pre-wrap; }
+.sourced-quote figcaption { font: 11px/1.8 "DM Sans", Arial, sans-serif; color: #716551; }
+.sourced-quote-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; padding-top: 8px; border-top: 1px solid #e0d7c8; }
+.sourced-quote-actions button { min-height: 30px; padding: 3px 0; border: 0; color: #8a422e; background: transparent; font: 10px/1.5 "DM Sans", Arial, sans-serif; }
+.sourced-quote-actions button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.editor-footnote { padding: 0 30px; color: #756e61; font: italic 11px "Literata", Georgia, serif; }
+.source-pane { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 14px; min-width: 0; max-height: calc(100vh - 55px); padding: 8px 0 0; }
+.source-pane .section-header { margin: 0; }
+.source-pane .section-header h2 { font-size: 26px; }
+.source-pane .dialog-close { display: none; }
+.source-help { margin: 0 0 5px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.source-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.source-tabs button { min-height: 37px; padding: 8px; border: 0; color: var(--muted); background: none; font-size: 11px; }
+.source-tabs button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.source-pane .field-input { background: #fffdf880; font-size: 11px; }
+.source-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.source-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 10px; }
+.source-list-heading .text-button { text-decoration: none; }
+.source-results { overflow: auto; min-height: 0; padding-right: 5px; overscroll-behavior: contain; }
+.source-result { padding: 17px 0; border-top: 1px solid var(--line); }
+.source-result .source-citation { font-size: 10px; }
+.source-result blockquote { margin: 12px 0; font: 15px/1.8 "Literata", Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.source-result p { margin: 0 0 12px; color: var(--muted); font-size: 11px; line-height: 1.8; white-space: pre-wrap; }
+.source-result-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.source-result-actions .ghost-action { min-height: 33px; padding: 7px 10px; font-size: 10px; }
+.source-result-actions .text-button { font-size: 10px; }
+.source-used { color: #58634c; font-size: 9px; }
+.source-empty { padding: 25px 0; }
+.source-empty > span { color: #9a8669; font: 40px/1 "Literata", Georgia, serif; }
+.source-empty h3 { margin: 10px 0; font: 19px/1.5 "Literata", Georgia, serif; }
+.source-empty p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.9; }
+.mobile-sources-button { display: none; }
+@media (max-width: 1200px) {
+  .editor-page { padding: 24px; }
+  .writing-editor-layout { grid-template-columns: minmax(0, 1fr) 260px; gap: 22px; }
+  .document-title { padding-inline: 22px; font-size: 28px; }
+  .ProseMirror { padding-inline: 23px; }
+  .editor-toolbar { padding-inline: 12px; }
+  .desk-introduction { grid-template-columns: minmax(0, 1fr) 200px; padding: 28px; }
+  .desk-introduction h2 { font-size: 27px; }
+}
+@media (max-width: 1000px) {
+  .writing-editor-layout { grid-template-columns: minmax(0, 1fr); }
+  .mobile-sources-button { display: inline-block; }
+  .source-pane { display: none; }
+  .source-pane.is-open { position: fixed; inset: 0 0 0 auto; z-index: 31; display: flex; width: min(430px, calc(100vw - 24px)); max-height: none; padding: 24px; border-left: 1px solid var(--line); background: var(--paper); }
+  .source-pane .dialog-close { display: grid; }
+  .source-backdrop { position: fixed; inset: 0; z-index: 30; width: 100%; height: 100%; border: 0; background: #302e2973; }
+  .ProseMirror { min-height: 55vh; }
+  .editor-save { flex: 1; max-width: none; }
+}
+@media (max-width: 640px) {
+  .desk-introduction { display: block; padding: 24px; margin-bottom: 30px; }
+  .desk-introduction h2 { font-size: 25px; }
+  .desk-introduction br { display: none; }
+  .desk-paper-mark { display: none; }
+  .writing-desk .topbar-actions, .quote-library-page .topbar-actions { flex-wrap: wrap; }
+  .document-section .section-header { flex-direction: column; align-items: stretch; gap: 18px; }
+  .document-search { width: 100%; }
+  .list-count { font-size: 10px; }
+  .document-row { flex-wrap: wrap; gap: 4px 8px; padding: 20px 0; }
+  .document-open { flex-basis: 100%; grid-template-columns: 27px minmax(0, 1fr) 20px; gap: 11px; }
+  .document-open h2 { font-size: 20px; }
+  .document-mark { font-size: 29px; }
+  .document-row > button:first-of-type { margin-left: 37px; }
+  .writing-empty { padding: 35px 10px; }
+  .writing-empty h2 { font-size: 23px; }
+  .writing-empty p { font-size: 12px; }
+  .library-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 15px 12px; }
+  .library-search { grid-column: 1 / -1; }
+  .library-quote blockquote { font-size: 18px; }
+  .quote-source-fields { grid-template-columns: minmax(0, 1fr); }
+  .writing-dialog { padding: 22px; }
+  .writing-dialog .modal-actions { justify-content: flex-end; }
+  .writing-dialog .primary-action, .writing-dialog .ghost-action { width: auto; }
+  .editor-page { padding: 20px 13px 30px; }
+  .editor-topbar { gap: 8px 12px; padding-bottom: 16px; }
+  .editor-topbar .topbar-actions { flex-basis: 100%; justify-content: flex-start; margin: 0; gap: 6px; }
+  .editor-topbar .topbar-actions > * { flex: 0 0 auto; }
+  .editor-topbar > .text-link { font-size: 11px; }
+  .editor-save { font-size: 9px; }
+  .document-title { padding: 22px 18px 18px; font-size: 25px; }
+  .editor-toolbar { gap: 2px; padding: 8px; }
+  .editor-toolbar button { font-size: 10px; padding-inline: 6px; }
+  .toolbar-rule { margin-inline: 2px; }
+  .ProseMirror { padding: 24px 18px 55px; font-size: 15px; }
+  .ProseMirror .sourced-quote { padding: 16px 14px 10px; }
+  .ProseMirror .sourced-quote blockquote { font-size: 16px; }
+  .sourced-quote-actions { gap: 4px 12px; }
+  .editor-footnote { padding-inline: 18px; font-size: 10px; }
+  .source-pane.is-open { padding: 22px; }
+}
