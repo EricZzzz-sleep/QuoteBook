@@ -426,8 +426,23 @@ def book_capture_detail(request, book_id, capture_id):
             return json_response({"error": "Request body must be a JSON object."}, status=400)
 
         status = clean_text(data.get("status", ""), 24)
-        if status not in QUOTE_REVIEW_STATUSES:
+        if "status" in data and status not in QUOTE_REVIEW_STATUSES:
             return json_response({"error": "status must be new, learning, or mastered."}, status=400)
+        changes = {}
+        for field in ("quote", "note"):
+            if field in data:
+                changes[field] = clean_text(data[field])
+        if "quote" in changes and not changes["quote"]:
+            return json_response({"error": "quote is required."}, status=400)
+        if "page" in data:
+            if type(data["page"]) is not int or data["page"] < 1:
+                return json_response({"error": "page must be a positive integer."}, status=400)
+            changes["page"] = min(data["page"], book.total_pages)
+        if "tags" in data:
+            tags = data["tags"].split(",") if isinstance(data["tags"], str) else data["tags"]
+            if not isinstance(tags, list):
+                return json_response({"error": "tags must be a list."}, status=400)
+            changes["tags"] = list(dict.fromkeys(clean_text(tag, 32) for tag in tags if clean_text(tag)))[:8]
 
         updated_note = None
         now = timezone.now().isoformat()
@@ -435,10 +450,13 @@ def book_capture_detail(request, book_id, capture_id):
         for note in notes:
             if str(note.get("id")) == str(capture_id):
                 updated_note = normalize_note_capture({**note})
-                updated_note["status"] = status
-                updated_note["reviewCount"] = parse_review_count(updated_note.get("reviewCount")) + 1
-                updated_note["lastReviewedAt"] = now
-                updated_note["masteredAt"] = now if status == "mastered" else ""
+                updated_note.update(changes)
+                updated_note["updatedAt"] = now
+                if "status" in data:
+                    updated_note["status"] = status
+                    updated_note["reviewCount"] = parse_review_count(updated_note.get("reviewCount")) + 1
+                    updated_note["lastReviewedAt"] = now
+                    updated_note["masteredAt"] = now if status == "mastered" else ""
                 next_notes.append(updated_note)
             else:
                 next_notes.append(note)

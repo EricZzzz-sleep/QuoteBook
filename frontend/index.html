@@ -4,101 +4,47 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>QuoteBook</title>
-  <meta name="theme-color" content="#2f7d7a">
+  <meta name="theme-color" content="#f7f5ef">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/app-icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Literata:opsz,wght@7..72,600;7..72,700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="dashboard">
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Main navigation">
-      <div class="brand">
+      <a class="brand" href="index.html" aria-label="QuoteBook home">
+        <span class="brand-symbol" aria-hidden="true">q<span>.</span></span>
         <div>
           <strong>QuoteBook</strong>
-          <span>Reading memory</span>
+          <span>A writing notebook</span>
         </div>
-      </div>
+      </a>
 
       <nav class="nav-list" aria-label="Notebook sections">
-        <a class="nav-item active" href="index.html" aria-current="page">
-          Dashboard
-        </a>
-        <a class="nav-item" href="shelf.html">
-          Shelf
-        </a>
-        <a class="nav-item" href="notes.html">
-          Notes
-        </a>
-        <a class="nav-item" href="study.html">Study</a>
+        <a class="nav-item active" href="index.html" aria-current="page"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Writing desk</span></a>
+        <a class="nav-item" href="notes.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v17H5zM9 2v4M15 2v4M9 10h6M9 14h6M9 18h3"/></svg><span>Quote library</span></a>
+        <a class="nav-item" href="shelf.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h4v16H4zM8 4h4v16H8zM15 4l4-1 4 16-4 1zM2 21h20"/></svg><span>My shelf</span></a>
       </nav>
 
+      <button class="sidebar-upload" type="button" data-upload-pdf><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add a reading</span></button>
+
+      <div class="sidebar-footer"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v15c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zM12 6v15"/></svg><p>A few pages.<br>A thought to keep.</p><span>Your personal writing notebook</span></div>
     </aside>
 
-    <main class="page">
+    <main id="main-content" class="page writing-desk">
       <header class="topbar">
-        <div>
-          <p class="eyebrow">Reading desk</p>
-          <h1>Continue reading.</h1>
-        </div>
-        <div class="topbar-actions">
-          <button class="ghost-action" type="button" data-install-app hidden>Install App</button>
-          <button class="primary-action" type="button" data-upload-pdf>Upload class reading</button>
-        </div>
+        <div><p class="eyebrow">Your workspace <span class="eyebrow-divider">/</span> <time data-desk-date></time></p><h1>The writing desk.</h1><p class="page-subtitle">Your words, in conversation with others.</p></div>
+        <div class="topbar-actions"><button class="ghost-action" data-install-app hidden>Install app</button><button class="ghost-action" data-backup-writing>Back up notebook</button><button class="primary-action" data-new-document>+ New document</button></div>
       </header>
-
-      <section class="hero-band" aria-label="Reading overview">
-        <img src="assets/reading-dashboard-hero.png" alt="Desk with an open book and a reading dashboard on a tablet">
-        <div class="hero-copy">
-          <span class="status-pill" data-hero-status>Start here</span>
-          <h2 data-hero-title>Upload a class reading.</h2>
-          <p data-hero-meta>Read the PDF, save important passages, and search them later by keyword.</p>
-          <a class="hero-action" data-hero-link href="shelf.html">Upload a reading</a>
-        </div>
-      </section>
-
-      <section class="stats-grid" aria-label="Notebook overview">
-        <article class="stat-card">
-          <span>Books</span>
-          <strong data-stat-books>0</strong>
-          <p>On your shelf</p>
-        </article>
-        <article class="stat-card accent-green">
-          <span>Read pages</span>
-          <strong data-stat-pages>0</strong>
-          <p>Places you can return to</p>
-        </article>
-        <article class="stat-card accent-gold">
-          <span>Quotes</span>
-          <strong data-stat-quotes>0</strong>
-          <p>Saved quote notes</p>
-        </article>
-      </section>
-
-      <section class="content-grid dashboard-books">
-        <div class="library-section">
-          <div class="section-header">
-            <div>
-              <p class="eyebrow">Library</p>
-              <h2>Your readings</h2>
-            </div>
-            <a class="ghost-action link-action" href="shelf.html">Manage Shelf</a>
-          </div>
-
-          <div class="book-list" data-dashboard-books></div>
-        </div>
-        <aside class="insight-panel">
-          <div class="section-header compact">
-            <div>
-              <p class="eyebrow">Evidence</p>
-              <h2>Recent quotes</h2>
-            </div>
-          </div>
-          <div class="recent-quotes" data-recent-quotes></div>
-        </aside>
+      <section class="desk-introduction" aria-label="Writing notebook"><div><span class="note-type">Make room for a thought</span><h2>A note. A passage.<br>A connection worth following.</h2><p>Start writing, then bring in quotes from any of your texts.<br>Each passage keeps a little thread back to its source.</p></div><div class="desk-paper-mark" aria-hidden="true"><span>YOUR COMMONPLACE BOOK</span><strong>Words meet.<br><em>Ideas follow.</em></strong><i></i></div></section>
+      <section aria-label="Your documents" class="document-section">
+        <div class="section-header"><div><p class="eyebrow">In progress</p><h2>Notes & drafts <span class="list-count" data-document-count></span></h2></div><label class="document-search"><span class="sr-only">Search documents</span><input class="field-input" type="search" data-document-search placeholder="Find a title or a thought…"></label></div>
+        <div class="document-list" data-documents><p class="loading-message">Opening your notebook…</p></div>
       </section>
     </main>
   </div>

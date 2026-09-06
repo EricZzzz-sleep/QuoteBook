@@ -1,4 +1,4 @@
-const CACHE_NAME = "reading-notebook-v4";
+const CACHE_NAME = "writing-notebook-v6";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -9,11 +9,14 @@ const APP_SHELL = [
   "./reader.html",
   "./styles.css",
   "./app.js",
+  "./workspace.js",
+  "./writing-store.js",
+  "./editor.html",
+  "./assets/editor.bundle.js",
   "./manifest.webmanifest",
   "./assets/app-icon-192.png",
   "./assets/app-icon-512.png",
   "./assets/app-icon.svg",
-  "./assets/reading-dashboard-hero.png",
 ];
 
 self.addEventListener("install", (event) => {

@@ -1,12 +1,12 @@
 {
   "name": "QuoteBook",
   "short_name": "QuoteBook",
-  "description": "A personal PDF reading memory for keyword quote notes, analytics, and goals.",
+  "description": "A personal writing notebook for quotes, notes, and drafts across texts.",
   "start_url": "index.html",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f7f4ef",
-  "theme_color": "#2f7d7a",
+  "background_color": "#f7f5ef",
+  "theme_color": "#f7f5ef",
   "icons": [
     {
       "src": "assets/app-icon-192.png",

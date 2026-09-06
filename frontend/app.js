@@ -1,5 +1,6 @@
-const DB_NAME = "reading-tracker";
-const DB_VERSION = 1;
+import { openNotebookDatabase } from "./writing-store.js";
+import { initializeWorkspace, refreshWorkspace } from "./workspace.js";
+
 const BOOK_STORE = "books";
 const DEFAULT_API_BASE_URL = window.location.protocol === "file:" ? "http://localhost:8000" : window.location.origin;
 const API_BASE_URL = window.READING_TRACKER_API_URL || DEFAULT_API_BASE_URL;
@@ -13,7 +14,6 @@ const PROJECTS_KEY = "quotebook-assignment-projects-v1";
 const ACTIVE_PROJECT_KEY = "quotebook-active-project-v1";
 const DEMO_BOOK_ID = "quotebook-demo-reading";
 
-let dbPromise;
 let uploadInProgress = false;
 let storagePersistencePromise;
 let tesseractPromise;
@@ -55,25 +55,7 @@ function registerServiceWorker() {
   });
 }
 
-function openDatabase() {
-  if (dbPromise) return dbPromise;
-
-  dbPromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(BOOK_STORE)) {
-        db.createObjectStore(BOOK_STORE, { keyPath: "id" });
-      }
-    };
-
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-
-  return dbPromise;
-}
+function openDatabase() { return openNotebookDatabase(); }
 
 async function withStore(mode, callback) {
   const db = await openDatabase();
@@ -1138,7 +1120,7 @@ async function handlePdfUpload(file) {
   const title = formatTitle(file.name);
 
   try {
-    showStatus("Saving PDF to the backend...");
+    showStatus("Saving your reading...");
     const backendBook = await uploadBookToBackend(file, {
       title,
       totalPages,
@@ -1150,7 +1132,7 @@ async function handlePdfUpload(file) {
     return;
   } catch (error) {
     console.warn("Backend upload unavailable, saving PDF in browser storage", error);
-    showStatus("Backend unavailable. Saving this PDF in browser storage instead.");
+    showStatus("Saving your reading in this browser...");
   }
 
   const storagePersisted = await requestPersistentLocalStorage();
@@ -1189,7 +1171,6 @@ async function handlePdfUpload(file) {
 }
 
 function bindUploadButtons() {
-  const buttons = document.querySelectorAll("[data-upload-pdf], .primary-action");
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "application/pdf";
@@ -1211,10 +1192,11 @@ function bindUploadButtons() {
     }
   });
 
-  buttons.forEach((button) => {
-    const text = button.textContent?.toLowerCase() || "";
-    if (!button.matches("[data-upload-pdf]") && !text.includes("upload")) return;
-    button.addEventListener("click", () => input.click());
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-upload-pdf]");
+    if (!button) return;
+    event.preventDefault();
+    if (!uploadInProgress) input.click();
   });
 }
 
@@ -1598,7 +1580,7 @@ function createBookCard(book) {
   const demo = isDemoBook(book);
   const href = demo ? "notes.html" : `reader.html?id=${encodeURIComponent(book.id)}`;
   const actions = demo
-    ? `<button class="primary-action" type="button" data-upload-pdf>Upload your reading</button>`
+    ? `<button class="primary-action" type="button" data-upload-pdf>Add your reading</button>`
     : `
       <button class="rename-book-button" type="button" data-rename-book="${escapeHtml(book.id)}">Edit details</button>
       <button class="delete-book-button" type="button" data-delete-book="${escapeHtml(book.id)}">Delete</button>
@@ -1631,34 +1613,20 @@ function createDashboardBook(book) {
   const percent = progressPercent(book);
   const notes = captureCount(book, "notes");
   const title = escapeHtml(book.title);
-  const author = book.author ? ` by ${escapeHtml(book.author)}` : "";
-  const demo = isDemoBook(book);
-  const href = demo ? "notes.html" : `reader.html?id=${encodeURIComponent(book.id)}`;
+  const href = `reader.html?id=${encodeURIComponent(book.id)}`;
 
   return `
-    <article class="book-card book-card-expanded ${demo ? "demo-card" : ""}">
+    <article class="book-card book-card-expanded">
       <div class="book-row">
         ${createCoverMarkup(book)}
         <div class="book-info">
-          <h3>${title}</h3>
-          <p>Page ${book.currentPage} of ${book.totalPages}${author}</p>
+          <h3><a href="${href}">${title}</a></h3>
+          <p>${book.author ? `${escapeHtml(book.author)} &middot; ` : ""}Page ${escapeHtml(book.currentPage)} of ${escapeHtml(book.totalPages)}</p>
           <div class="mini-track" aria-hidden="true"><span style="width: ${percent}%"></span></div>
+          <div class="book-detail"><span>${percent}% read</span><span>${pluralize(notes, "quote")}</span><span>${escapeHtml(formatRelativeDate(getBookLastReadAt(book)))}</span></div>
         </div>
-        <span class="book-percent">${percent}%</span>
+        <a class="book-resume" href="${href}" aria-label="Continue reading ${title}">↗</a>
       </div>
-      <div class="book-captures">
-        <div>
-          <span class="capture-label">Quotes</span>
-          <strong>${notes}</strong>
-          <p>${notes ? "Saved for review." : "Save useful passages as you read."}</p>
-        </div>
-        <div>
-          <span class="capture-label">Last opened</span>
-          <strong>${escapeHtml(formatRelativeDate(getBookLastReadAt(book)))}</strong>
-          <p>${demo ? "Example workflow only." : "Continue where you stopped."}</p>
-        </div>
-      </div>
-      <a class="continue-link" href="${href}">${demo ? "See example evidence" : "Continue reading"}</a>
     </article>
   `;
 }
@@ -1697,18 +1665,6 @@ function getQuoteStatusLabel(status) {
   return "New";
 }
 
-function createQuoteReviewControls(bookId, quote) {
-  if (!bookId || !quote?.id || String(bookId) === DEMO_BOOK_ID) return "";
-  const status = quote.status || "new";
-  return `
-    <div class="quote-review-controls" aria-label="Quote review status">
-      <span>${escapeHtml(getQuoteStatusLabel(status))}</span>
-      <button class="quote-status-button ${status === "learning" ? "active" : ""}" type="button" data-review-quote="${escapeHtml(quote.id)}" data-review-book="${escapeHtml(bookId)}" data-review-status="learning">Learning</button>
-      <button class="quote-status-button ${status === "mastered" ? "active" : ""}" type="button" data-review-quote="${escapeHtml(quote.id)}" data-review-book="${escapeHtml(bookId)}" data-review-status="mastered">Mastered</button>
-    </div>
-  `;
-}
-
 function createQuoteCard(note, options = {}) {
   const noteText = normalizeCaptureText(note.note || "");
   const page = getNotePage(note.page);
@@ -1720,8 +1676,8 @@ function createQuoteCard(note, options = {}) {
   const openButton = options.bookId && !options.canDelete && !demo
     ? `<a class="ghost-action link-action quote-open-action" href="reader.html?id=${encodeURIComponent(options.bookId)}&page=${encodeURIComponent(page)}&mode=quotes">Open page</a>`
     : "";
-  const projectButton = options.canAddToProject && options.bookId && note.id && !demo
-    ? `<button class="ghost-action quote-open-action" type="button" data-add-to-project-book="${escapeHtml(options.bookId)}" data-add-to-project-quote="${escapeHtml(note.id)}">Add to project</button>`
+  const projectButton = options.bookId && note.id && !demo
+    ? `<button class="ghost-action quote-open-action" type="button" data-edit-quote-key="pdf:${escapeHtml(options.bookId)}:${escapeHtml(note.id)}">Edit</button>`
     : "";
   return `
     <article class="embedded-note quote-card ${demo ? "demo-card" : ""}" data-quote-card>
@@ -1734,7 +1690,6 @@ function createQuoteCard(note, options = {}) {
       <p>${escapeHtml(note.quote || "")}</p>
       ${noteText ? `<small>${escapeHtml(noteText)}</small>` : ""}
       ${createKeywordTagList(tags, { links: Boolean(options.bookId && !options.canDelete) })}
-      ${createQuoteReviewControls(options.bookId, note)}
     </article>
   `;
 }
@@ -1754,7 +1709,6 @@ function createGlobalQuoteCard(quote) {
       <p>${escapeHtml(quote.quote || "")}</p>
       ${noteText ? `<small>${escapeHtml(noteText)}</small>` : ""}
       ${createKeywordTagList(tags, { buttons: true })}
-      ${createQuoteReviewControls(quote.bookId, quote)}
     </article>
   `;
 }
@@ -1796,7 +1750,7 @@ function createProjectWorkspace(quotes, hasRealBooks) {
     <form class="project-form" data-project-form>
       <label class="field-label">
         <span>New project</span>
-        <input class="field-input" name="projectName" type="text" placeholder="History essay, midterm review, seminar prep">
+        <input class="field-input" name="projectName" type="text" placeholder="An essay, an exam, a seminar…">
       </label>
       <button class="primary-action" type="submit">Create</button>
     </form>
@@ -1864,26 +1818,31 @@ function renderDashboardHero(books) {
   const status = document.querySelector("[data-hero-status]");
   const meta = document.querySelector("[data-hero-meta]");
   const link = document.querySelector("[data-hero-link]");
+  const footnote = document.querySelector("[data-hero-footnote]");
   const latest = books[0];
 
   if (!latest) {
-    status.textContent = "Start here";
-    title.textContent = "Upload a class reading.";
-    meta.textContent = "Read the PDF, save important passages, and search them later by keyword.";
+    status.textContent = "Your next chapter";
+    title.innerHTML = "A good place<br>to leave a bookmark.";
+    meta.textContent = "Add a PDF to your shelf. Save the passages that stay with you, and make room for your own thoughts.";
     if (link) {
       link.href = "shelf.html";
-      link.textContent = "Upload a reading";
+      link.dataset.uploadPdf = "";
+      link.innerHTML = 'Add your first reading <span aria-hidden="true">↗</span>';
     }
+    if (footnote) footnote.textContent = "PDFs, with your notes alongside.";
     return;
   }
 
-  status.textContent = "Continue";
+  status.textContent = "Right where you left off";
   title.textContent = latest.title;
-  meta.textContent = latest.author ? `By ${latest.author}.` : `Page ${latest.currentPage} of ${latest.totalPages}.`;
+  meta.textContent = `${latest.author ? `By ${latest.author} · ` : ""}Page ${latest.currentPage} of ${latest.totalPages}`;
   if (link) {
+    delete link.dataset.uploadPdf;
     link.href = `reader.html?id=${encodeURIComponent(latest.id)}`;
-    link.textContent = "Continue reading";
+    link.innerHTML = 'Continue reading <span aria-hidden="true">↗</span>';
   }
+  if (footnote) footnote.textContent = `${progressPercent(latest)}% read · ${pluralize(captureCount(latest, "notes"), "quote")} kept`;
 }
 
 function renderDashboardStats(stats) {
@@ -1916,7 +1875,8 @@ function renderRecentQuotes(books) {
 
   const quotes = getAllQuotes(books).slice(0, 3);
   if (!quotes.length) {
-    if (panel) panel.hidden = true;
+    if (panel) panel.hidden = false;
+    container.innerHTML = `<div class="quote-placeholder"><span aria-hidden="true">“</span><p>The next sentence that makes you pause belongs here.</p><small>Select a passage as you read to save it with a note of your own.</small></div>`;
     return;
   }
 
@@ -1925,7 +1885,7 @@ function renderRecentQuotes(books) {
     <a class="quote-card-link" href="${quote.isDemo ? "notes.html" : `reader.html?id=${encodeURIComponent(quote.bookId)}&page=${encodeURIComponent(getNotePage(quote.page))}&mode=quotes`}">
       <article class="embedded-note quote-card ${quote.isDemo ? "demo-card" : ""}">
         <span>${quote.isDemo ? "Example" : escapeHtml(quote.bookTitle)} &middot; Page ${escapeHtml(getNotePage(quote.page))}</span>
-        <p>${escapeHtml(truncateEnd(quote.quote || ""))}</p>
+        <p>${escapeHtml(truncateEnd(quote.quote || "", 180))}</p>
         ${quote.note ? `<small>${escapeHtml(truncateEnd(quote.note))}</small>` : ""}
       </article>
     </a>
@@ -2050,7 +2010,7 @@ function createNextBookCard(book, finishGoals) {
           <h3>No reading yet</h3>
           <p>Upload a class PDF to build a reading plan.</p>
         </div>
-        <button class="primary-action" type="button" data-upload-pdf>Upload class reading</button>
+        <button class="primary-action" type="button" data-upload-pdf>Add a reading</button>
       </article>
     `;
   }
@@ -2161,7 +2121,7 @@ async function renderStudy(loadedBooks) {
         <button class="primary-action" type="submit">Save</button>
       </form>
     </div>
-    <div class="today-metrics" aria-label="Today's reading metrics">
+    <div class="today-metrics" role="group" aria-label="Today's reading metrics">
       <div><span>Time</span><strong>${escapeHtml(formatReadingTime(today.secondsRead))}</strong></div>
       <div><span>Pages</span><strong>${escapeHtml(String(today.pagesRead))}</strong></div>
       <div><span>Quotes</span><strong>${escapeHtml(String(today.quotesSaved))}</strong></div>
@@ -2318,7 +2278,7 @@ async function renderShelf(loadedBooks) {
   }
 
   if (!books.length) {
-    grid.innerHTML = getDemoBooks().map(createBookCard).join("");
+    grid.innerHTML = `<div class="empty-library"><strong>Room for your first reading.</strong><p>Add a PDF and we’ll keep your place, your quotes, and your notes together.</p><button class="primary-action" type="button" data-upload-pdf>Add a reading</button><br><a class="text-link" href="notes.html">Explore example notes <span aria-hidden="true">↗</span></a></div>`;
     fitSidebarText();
     return;
   }
@@ -2343,14 +2303,13 @@ async function renderDashboard(loadedBooks) {
   if (!list) return;
 
   const books = loadedBooks || (await getSavedBooks());
-  const displayBooks = getDisplayBooks(books);
   const stats = await getDashboardStats(books);
   renderDashboardHero(books);
-  renderRecentQuotes(displayBooks);
+  renderRecentQuotes(books);
   if (!books.length) {
-    list.innerHTML = displayBooks.map(createDashboardBook).join("");
+    list.innerHTML = `<div class="library-empty"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v15c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zM12 6v15"/></svg><div><h3>Your shelf starts here.</h3><p>A class reading, an essay, a book you’ve been meaning to finish. Add a PDF to make it yours.</p><a class="text-link" href="notes.html">Take a look at example notes <span aria-hidden="true">↗</span></a></div></div>`;
   } else {
-    list.innerHTML = books.map(createDashboardBook).join("");
+    list.innerHTML = books.slice(0, 4).map(createDashboardBook).join("");
   }
 
   renderDashboardStats(stats);
@@ -2504,11 +2463,9 @@ async function renderQuotesPage() {
 
 async function refreshCurrentPage() {
   const books = await getSavedBooks();
-  await renderDashboard(books);
+  await refreshWorkspace(books);
   await renderShelf(books);
-  await renderNotes(books);
   await renderQuotesPage();
-  await renderStudy(books);
 
   if (document.body.dataset.page === "reader") {
     const params = new URLSearchParams(window.location.search);
@@ -2529,6 +2486,12 @@ async function renderReader() {
 
   const params = new URLSearchParams(window.location.search);
   const id = params.get("id");
+  const draftId = params.get("draft");
+  const backToDraft = document.querySelector("[data-back-to-draft]");
+  if (draftId && backToDraft) {
+    backToDraft.href = `editor.html?id=${encodeURIComponent(draftId)}`;
+    backToDraft.hidden = false;
+  }
   const message = document.querySelector("#readerMessage");
   let book = null;
 
@@ -2543,7 +2506,15 @@ async function renderReader() {
   }
 
   if (!book) {
-    message.textContent = "Book not found. Return to Shelf and choose an uploaded PDF.";
+    document.querySelector("#readerTitle").textContent = "Choose a reading";
+    document.querySelector("#textLayerStatus").textContent = "Open a PDF from your shelf to get started.";
+    document.querySelector("#readerQuotesLink").hidden = true;
+    document.querySelector(".capture-panel").hidden = true;
+    document.querySelectorAll(".reader-toolbar button, .reader-toolbar input").forEach((control) => {
+      control.disabled = true;
+    });
+    canvas.hidden = true;
+    message.textContent = "No reading selected. Your PDFs are waiting on your shelf.";
     return;
   }
 
@@ -3097,20 +3068,23 @@ async function renderReader() {
 
 async function init() {
   registerServiceWorker();
+  const deskDate = document.querySelector("[data-desk-date]");
+  if (deskDate) {
+    const now = new Date();
+    deskDate.dateTime = todayKey();
+    deskDate.textContent = now.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  }
   bindUploadButtons();
   bindInstallPrompt();
   bindRenameControls();
   bindNotesTools();
-  bindStudyTools();
   bindShelfFilters();
   const books = await getSavedBooks();
   try {
-    await renderDashboard(books);
+      await initializeWorkspace({ apiBase: API_BASE_URL, getSavedBooks, getBook, saveBook, showStatus, refreshCurrentPage, downloadTextFile, getNotebookBackupJson }, books);
     await renderShelf(books);
-    await renderNotes(books);
-    await renderQuotesPage();
-    await renderStudy(books);
-    await renderReader();
+      await renderQuotesPage();
+      await renderReader();
   } catch (error) {
     console.error(error);
     throw error;

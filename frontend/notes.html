@@ -4,76 +4,44 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Notes | QuoteBook</title>
-  <meta name="theme-color" content="#2f7d7a">
+  <meta name="theme-color" content="#f7f5ef">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/app-icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Literata:opsz,wght@7..72,600;7..72,700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="notes">
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Main navigation">
-      <div class="brand">
+      <a class="brand" href="index.html" aria-label="QuoteBook home">
+        <span class="brand-symbol" aria-hidden="true">q<span>.</span></span>
         <div>
           <strong>QuoteBook</strong>
-          <span>Reading memory</span>
+          <span>A writing notebook</span>
         </div>
-      </div>
+      </a>
 
       <nav class="nav-list" aria-label="Notebook sections">
-        <a class="nav-item" href="index.html">Dashboard</a>
-        <a class="nav-item" href="shelf.html">Shelf</a>
-        <a class="nav-item active" href="notes.html" aria-current="page">Notes</a>
-        <a class="nav-item" href="study.html">Study</a>
+        <a class="nav-item" href="index.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Writing desk</span></a>
+        <a class="nav-item active" href="notes.html" aria-current="page"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v17H5zM9 2v4M15 2v4M9 10h6M9 14h6M9 18h3"/></svg><span>Quote library</span></a>
+        <a class="nav-item" href="shelf.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h4v16H4zM8 4h4v16H8zM15 4l4-1 4 16-4 1zM2 21h20"/></svg><span>My shelf</span></a>
       </nav>
 
+      <button class="sidebar-upload" type="button" data-upload-pdf><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add a reading</span></button>
+
+      <div class="sidebar-footer"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v15c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zM12 6v15"/></svg><p>A few pages.<br>A thought to keep.</p><span>Your personal writing notebook</span></div>
     </aside>
 
-    <main class="page">
-      <header class="topbar">
-        <div>
-          <p class="eyebrow">Notes</p>
-          <h1>Search your evidence.</h1>
-        </div>
-        <div class="topbar-actions">
-          <button class="ghost-action" type="button" data-export-notebook-md>Export evidence</button>
-          <button class="ghost-action" type="button" data-export-notebook-backup>Backup JSON</button>
-          <button class="primary-action" type="button" data-upload-pdf>Upload class reading</button>
-        </div>
-      </header>
-
-      <section class="notes-layout">
-        <section class="keyword-workspace" aria-label="Cross-book quote search">
-          <div class="section-header compact">
-            <div>
-              <p class="eyebrow">Keywords</p>
-              <h2>Quotes across readings</h2>
-            </div>
-            <button class="ghost-action" type="button" data-export-keyword-brief hidden>Export Keyword Brief</button>
-          </div>
-          <label class="field-label quote-search-label">
-            <span>Search quotes</span>
-            <input class="field-input" type="search" placeholder="Search quote, side note, book, page, or keyword" data-notes-search>
-          </label>
-          <div class="keyword-filter-strip" data-top-keywords></div>
-          <div class="keyword-brief" data-keyword-brief></div>
-          <div class="global-quote-list" data-global-quotes></div>
-        </section>
-
-        <section class="project-workspace" aria-label="Assignment evidence projects" data-project-workspace></section>
-
-        <section class="notes-books-section" aria-label="Books with saved quotes">
-          <div class="section-header compact">
-            <div>
-              <p class="eyebrow">Books</p>
-              <h2>By reading</h2>
-            </div>
-          </div>
-          <div class="notes-column" data-real-notes></div>
-        </section>
+    <main id="main-content" class="page quote-library-page">
+      <header class="topbar"><div><p class="eyebrow">From your sources</p><h1>The quote library.</h1><p class="page-subtitle">Passages you kept, with a thought of your own.</p></div><div class="topbar-actions"><button class="ghost-action" data-export-library>Export quotes</button><button class="primary-action" data-new-quote>+ Add a quote</button></div></header>
+      <section aria-label="Quote library">
+        <div class="library-toolbar"><label class="field-label library-search"><span>Find a passage</span><input class="field-input" type="search" data-library-search placeholder="A phrase, a source, an idea…"></label><label class="field-label"><span>Source</span><select class="field-input" data-library-source><option value="">All sources</option></select></label><label class="field-label"><span>Keyword</span><select class="field-input" data-library-tag><option value="">All keywords</option></select></label></div>
+        <div class="library-results-heading"><span class="note-type">Your collected passages</span><span data-library-count></span></div>
+        <div data-quote-library><p class="loading-message">Opening your quote library…</p></div>
       </section>
     </main>
   </div>

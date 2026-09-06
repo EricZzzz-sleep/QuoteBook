@@ -30,3 +30,31 @@ class Book(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class WritingDocument(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=160, default="Untitled document")
+    content = models.JSONField(default=dict)
+    schema_version = models.PositiveIntegerField(default=1)
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+
+class ManualQuote(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    quote = models.TextField()
+    note = models.TextField(blank=True)
+    tags = models.JSONField(default=list)
+    source_title = models.CharField(max_length=160, blank=True)
+    author = models.CharField(max_length=120, blank=True)
+    page = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]

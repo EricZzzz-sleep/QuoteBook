@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Document | QuoteBook</title>
+  <meta name="theme-color" content="#f7f5ef">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/app-icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="editor">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="index.html" aria-label="QuoteBook home">
+        <span class="brand-symbol" aria-hidden="true">q<span>.</span></span>
+        <div>
+          <strong>QuoteBook</strong>
+          <span>A writing notebook</span>
+        </div>
+      </a>
+
+      <nav class="nav-list" aria-label="Notebook sections">
+        <a class="nav-item active" href="index.html" aria-current="page"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Writing desk</span></a>
+        <a class="nav-item" href="notes.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v17H5zM9 2v4M15 2v4M9 10h6M9 14h6M9 18h3"/></svg><span>Quote library</span></a>
+        <a class="nav-item" href="shelf.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h4v16H4zM8 4h4v16H8zM15 4l4-1 4 16-4 1zM2 21h20"/></svg><span>My shelf</span></a>
+      </nav>
+
+      <button class="sidebar-upload" type="button" data-upload-pdf><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add a reading</span></button>
+
+      <div class="sidebar-footer"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v15c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zM12 6v15"/></svg><p>A few pages.<br>A thought to keep.</p><span>Your personal writing notebook</span></div>
+    </aside>
+
+    <main id="main-content" class="page editor-page">
+      <header class="editor-topbar"><a class="text-link" href="index.html">← Writing desk</a><div class="editor-save"><span role="status" aria-live="polite" data-save-status>Opening document…</span><button class="text-button" data-retry-save hidden>Retry</button><button class="text-button" data-copy-draft hidden>Save a copy</button></div><div class="topbar-actions"><button class="ghost-action" data-export-document>Export Markdown</button><button class="ghost-action" data-delete-current-document>Delete</button><button class="primary-action mobile-sources-button" data-open-sources aria-controls="sources-pane" aria-expanded="false">Sources</button></div></header>
+      <div class="writing-editor-layout" data-editor-layout>
+        <section class="writing-canvas" data-writing-canvas aria-label="Writing document">
+          <h1 class="sr-only">Document editor</h1><label class="sr-only" for="document-title">Document title</label><input id="document-title" class="document-title" data-document-title maxlength="160" placeholder="Untitled document">
+          <div class="editor-toolbar" role="group" aria-label="Text formatting">
+            <button data-format="h2" aria-label="Heading" title="Heading">H2</button><button data-format="h3" aria-label="Subheading" title="Subheading">H3</button><span class="toolbar-rule" aria-hidden="true"></span>
+            <button data-format="bold" aria-label="Bold" title="Bold (Ctrl/Cmd+B)"><b>B</b></button><button data-format="italic" aria-label="Italic" title="Italic (Ctrl/Cmd+I)"><i>I</i></button><button data-format="link" aria-label="Add link" title="Add link">Link</button><span class="toolbar-rule" aria-hidden="true"></span>
+            <button data-format="bulletList" aria-label="Bullet list" title="Bullet list">• List</button><button data-format="orderedList" aria-label="Numbered list" title="Numbered list">1. List</button><button data-format="blockquote" aria-label="Block quote" title="Block quote">“</button><span class="toolbar-rule" aria-hidden="true"></span>
+            <button data-format="undo" aria-label="Undo" title="Undo">↶</button><button data-format="redo" aria-label="Redo" title="Redo">↷</button>
+          </div>
+          <div data-rich-editor></div>
+          <p class="editor-footnote">A little room for your own words.</p>
+        </section>
+        <button class="source-backdrop" data-source-backdrop aria-label="Close sources" hidden></button>
+        <aside class="source-pane" id="sources-pane" data-source-pane aria-labelledby="source-pane-title">
+          <div class="section-header"><div><p class="eyebrow">Across your texts</p><h2 id="source-pane-title">At hand</h2></div><button class="dialog-close" data-close-sources aria-label="Close sources">×</button></div>
+          <p class="source-help">Bring a passage into your writing.<br>Its source comes along with it.</p>
+          <div class="source-tabs" role="group" aria-label="Show sources"><button data-source-tab="all" aria-pressed="true">All quotes</button><button data-source-tab="used" aria-pressed="false">Used here</button></div>
+          <label class="field-label"><span class="sr-only">Search source quotes</span><input class="field-input" type="search" data-source-search placeholder="Find a passage…"></label>
+          <div class="source-filters"><label><span class="sr-only">Filter quotes by source</span><select class="field-input" data-source-filter><option value="">All sources</option></select></label><label><span class="sr-only">Filter quotes by keyword</span><select class="field-input" data-source-tag><option value="">All keywords</option></select></label></div>
+          <div class="source-list-heading"><span data-source-count></span><button class="text-button" data-add-source-quote>+ Add a quote</button></div>
+          <div class="source-results" data-source-results></div>
+        </aside>
+      </div>
+      <section class="writing-empty" data-editor-missing hidden><h1>Document not found.</h1><p>Return to your writing desk to open a document or start a new one.</p><a class="primary-action link-action" href="index.html">Go to writing desk</a></section>
+    </main>
+  </div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
