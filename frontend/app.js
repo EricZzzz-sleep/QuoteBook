@@ -1,5 +1,5 @@
 import { openNotebookDatabase, readOcrCache, writeOcrCache } from "./writing-store.js";
-import { initializeWorkspace, refreshWorkspace } from "./workspace.js";
+import { initializeWorkspace, refreshWorkspace, getCitationIndex, getBookCitationMap } from "./workspace.js";
 import { debounce, escapeHtml, safeFileName, todayKey } from "./lib/util.js";
 
 const BOOK_STORE = "books";
@@ -1088,6 +1088,10 @@ function createBookCard(book) {
   const title = escapeHtml(book.title);
   const author = book.author ? ` by ${escapeHtml(book.author)}` : "";
   const href = `reader.html?id=${encodeURIComponent(book.id)}`;
+  const citedDocs = getBookCitationMap().get(String(book.id)) || [];
+  const citedMarkup = citedDocs.length
+    ? `<div class="cited-in-list" data-cited-in><span class="cited-in-label">Cited in:</span> ${citedDocs.map((d) => `<a class="cited-in-link" href="editor.html?id=${encodeURIComponent(d.documentId)}">${escapeHtml(d.title)}</a>`).join(" ")}</div>`
+    : "";
 
   return `
     <article class="shelf-book real-book-card">
@@ -1105,6 +1109,7 @@ function createBookCard(book) {
           </div>
         </div>
       </a>
+      ${citedMarkup}
       <div class="book-card-actions">
         <button class="rename-book-button" type="button" data-rename-book="${escapeHtml(book.id)}">Edit details</button>
         <button class="delete-book-button" type="button" data-delete-book="${escapeHtml(book.id)}">Delete</button>
@@ -1126,8 +1131,12 @@ function createQuoteCard(note, options = {}) {
   const editButton = options.bookId && note.id
     ? `<button class="ghost-action quote-open-action" type="button" data-edit-quote-key="pdf:${escapeHtml(options.bookId)}:${escapeHtml(note.id)}">Edit</button>`
     : "";
+  const refs = options.bookId && note.id ? (getCitationIndex().get(`pdf:${options.bookId}:${note.id}`) || []) : [];
+  const citedInMarkup = refs.length
+    ? `<div class="cited-in-list" data-cited-in><span class="cited-in-label">Cited in:</span> ${refs.map((r) => `<a class="cited-in-link" href="editor.html?id=${encodeURIComponent(r.documentId)}">${escapeHtml(r.title)}</a>`).join(" ")}</div>`
+    : "";
   return `
-    <article class="embedded-note quote-card" data-quote-card>
+    <article class="embedded-note quote-card" data-quote-card data-quote-id="${escapeHtml(note.id || "")}">
       <div class="quote-card-topline">
         <span>Page ${escapeHtml(page)} &middot; ${formatDate(note.createdAt)}</span>
         ${deleteButton}
@@ -1136,6 +1145,7 @@ function createQuoteCard(note, options = {}) {
       </div>
       <p>${escapeHtml(note.quote || "")}</p>
       ${noteText ? `<small>${escapeHtml(noteText)}</small>` : ""}
+      ${citedInMarkup}
       ${createKeywordTagList(tags, { links: Boolean(options.bookId && !options.canDelete) })}
     </article>
   `;

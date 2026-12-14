@@ -109,8 +109,182 @@ export function documentText(node) {
   return (node.content || []).map(documentText).join(' ');
 }
 
+export function hasInlineCitation(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'inlineCitation') return true;
+  return Array.isArray(node.content) && node.content.some(hasInlineCitation);
+}
+
+export function buildCitationIndex(documents) {
+  const index = new Map();
+  for (const doc of documents || []) {
+    if (!doc?.id || !doc?.content) continue;
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'sourcedQuote' && node.attrs?.key) {
+        seen.add(`${node.attrs.key}||block`);
+      } else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+        for (const item of node.attrs.items) {
+          if (item?.key) seen.add(`${item.key}||inline`);
+        }
+      }
+      if (Array.isArray(node.content)) node.content.forEach(walk);
+    };
+    walk(doc.content);
+    for (const pair of [...seen].sort()) {
+      const [key, type] = pair.split('||');
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push({ documentId: String(doc.id), title: doc.title || 'Untitled document', type });
+    }
+  }
+  return index;
+}
+
+export function buildBookCitationMap(documents) {
+  const map = new Map();
+  for (const doc of documents || []) {
+    if (!doc?.id || !doc?.content) continue;
+    const bookIds = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'sourcedQuote' && node.attrs?.bookId) bookIds.add(String(node.attrs.bookId));
+      else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+        for (const item of node.attrs.items) {
+          if (item?.bookId) bookIds.add(String(item.bookId));
+        }
+      }
+      if (Array.isArray(node.content)) node.content.forEach(walk);
+    };
+    walk(doc.content);
+    for (const bid of bookIds) {
+      if (!map.has(bid)) map.set(bid, []);
+      map.get(bid).push({ documentId: String(doc.id), title: doc.title || 'Untitled document' });
+    }
+  }
+  return map;
+}
+
+function shortAuthor(author, sourceTitle) {
+  const clean = String(author || '').trim();
+  if (clean) {
+    const parts = clean.split(/\s+/);
+    return parts.length > 1 ? parts[parts.length - 1] : clean;
+  }
+  const title = String(sourceTitle || 'Source').trim();
+  return title.length > 22 ? `${title.slice(0, 20).trimEnd()}…` : title;
+}
+
+export function formatInlinePillLabel(items) {
+  const parts = (items || []).map(item => {
+    const who = shortAuthor(item.author, item.sourceTitle);
+    const pagePart = item.page ? `, p. ${item.page}` : '';
+    return `${who}${pagePart}`;
+  });
+  return `[${parts.join('; ')}]`;
+}
+
+function collectCitedSources(content, books = [], sources = []) {
+  const bookById = new Map((books || []).map(b => [String(b.id), b]));
+  const sourceByKey = new Map((sources || []).map(s => [`${s.title}||${s.author || ''}`, s]));
+  const cited = new Map();
+
+  const addItem = (item) => {
+    if (!item) return;
+    const sid = item.bookId ? `pdf:${item.bookId}` : `manual:${item.sourceTitle || ''}||${item.author || ''}`;
+    if (cited.has(sid)) return;
+    const book = item.bookId ? bookById.get(String(item.bookId)) : null;
+    const src = !book ? sourceByKey.get(`${item.sourceTitle || ''}||${item.author || ''}`) : null;
+    const meta = book || src || {};
+    cited.set(sid, {
+      id: sid,
+      title: meta.title || item.sourceTitle || 'Untitled source',
+      author: meta.author || item.author || '',
+      year: meta.year || item.year || '',
+      publisher: meta.publisher || '',
+      place: meta.place || '',
+      edition: meta.edition || '',
+      translator: meta.translator || '',
+      containerTitle: meta.containerTitle || '',
+      url: meta.url || '',
+      doi: meta.doi || '',
+    });
+  };
+
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'sourcedQuote') addItem(node.attrs);
+    else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+      node.attrs.items.forEach(addItem);
+    }
+    if (Array.isArray(node.content)) node.content.forEach(walk);
+  };
+  walk(content);
+  return [...cited.values()].sort((a, b) => (a.author || a.title).localeCompare(b.author || b.title));
+}
+
+function formatReferenceEntry(src, style) {
+  const author = src.author || 'Unknown author';
+  const year = src.year || 'n.d.';
+  const pub = [src.place, src.publisher].filter(Boolean).join(': ');
+  if (style === 'apa') {
+    return `- ${author} (${year}). *${src.title}*.${src.publisher ? ` ${src.publisher}.` : ''}${src.doi ? ` https://doi.org/${src.doi}` : src.url ? ` ${src.url}` : ''}`;
+  }
+  if (style === 'mla') {
+    return `- ${author}. *${src.title}*.${src.publisher ? ` ${src.publisher},` : ''} ${year}.`;
+  }
+  if (style === 'chicago') {
+    return `- ${author}. ${year}. *${src.title}*.${pub ? ` ${pub}.` : ''}`;
+  }
+  if (style === 'bibtex') {
+    const key = `${shortAuthor(src.author, src.title).toLowerCase().replace(/[^a-z0-9]/g, '')}${src.year || 'nd'}`;
+    const fields = [
+      `  title = {${src.title}}`,
+      src.author ? `  author = {${src.author}}` : '',
+      src.year ? `  year = {${src.year}}` : '',
+      src.publisher ? `  publisher = {${src.publisher}}` : '',
+      src.url ? `  url = {${src.url}}` : '',
+      src.doi ? `  doi = {${src.doi}}` : '',
+    ].filter(Boolean).join(',\n');
+    return `@book{${key},\n${fields}\n}`;
+  }
+  return `- ${[src.title, src.author, src.year ? `(${src.year})` : '', src.publisher].filter(Boolean).join(' · ')}`;
+}
+
+export function formatDocumentWithBibliography(document, books = [], sources = [], style = 'markdown') {
+  const citedSources = collectCitedSources(document.content, books, sources);
+  const missingYearSources = citedSources.filter(s => !s.year).map(s => s.title);
+
+  if (style === 'bibtex') {
+    const bib = citedSources.map(s => formatReferenceEntry(s, 'bibtex')).join('\n\n');
+    return { text: bib ? `${bib}\n` : '% No cited sources in this document.\n', missingYearSources, citedSources };
+  }
+
+  const inlineFormatter = (items) => {
+    if (style === 'apa' || style === 'chicago') {
+      return `(${items.map(item => {
+        const who = shortAuthor(item.author, item.sourceTitle);
+        const yr = item.year || citedSources.find(s => s.title === item.sourceTitle)?.year || 'n.d.';
+        return `${who}, ${yr}${item.page ? `, p. ${item.page}` : ''}`;
+      }).join('; ')})`;
+    }
+    if (style === 'mla') {
+      return `(${items.map(item => `${shortAuthor(item.author, item.sourceTitle)}${item.page ? ` ${item.page}` : ''}`).join('; ')})`;
+    }
+    return `(${items.map(item => citation(item)).join('; ')})`;
+  };
+
+  let md = documentMarkdown(document, { inlineFormatter });
+  if (citedSources.length) {
+    const heading = style === 'mla' ? 'Works Cited' : 'References';
+    md += `\n## ${heading}\n\n${citedSources.map(s => formatReferenceEntry(s, style)).join('\n')}\n`;
+  }
+  return { text: md, missingYearSources, citedSources };
+}
+
 const escapeMarkdown = value => String(value || '').replace(/([\\`*_{}\[\]<>#!|])/g, '\\$1');
-export function documentMarkdown(document) {
+export function documentMarkdown(document, options = {}) {
+  const inlineFormatter = options.inlineFormatter || ((items) => `(${items.map(item => escapeMarkdown(citation(item))).join('; ')})`);
   function render(node, indent = '') {
     const children = () => (node.content || []).map(n => render(n, indent)).join('');
     if (node.type === 'text') {
@@ -123,8 +297,7 @@ export function documentMarkdown(document) {
       return text;
     }
     if (node.type === 'inlineCitation') {
-      const items = node.attrs?.items || [];
-      return `(${items.map(item => escapeMarkdown(citation(item))).join('; ')})`;
+      return inlineFormatter(node.attrs?.items || []);
     }
     if (node.type === 'sourcedQuote') return `${String(node.attrs.quote || '[Source no longer available]').split('\n').map(line => `> ${escapeMarkdown(line)}`).join('\n')}\n>\n> — ${escapeMarkdown(citation(node.attrs))}\n\n`;
     if (node.type === 'hardBreak') return '  \n';
@@ -187,7 +360,9 @@ export class WritingStore {
   stageDocument(id, changes) {
     return update('documents', id, current => {
       if (!current) return null;
-      return { ...current, ...changes, updatedAt: new Date().toISOString(), localVersion: (current.localVersion || 0) + 1, dirty: current.storageMode === 'backend' };
+      const nextContent = changes.content || current.content;
+      const schemaVersion = hasInlineCitation(nextContent) ? 2 : 1;
+      return { ...current, ...changes, schemaVersion, updatedAt: new Date().toISOString(), localVersion: (current.localVersion || 0) + 1, dirty: current.storageMode === 'backend' };
     });
   }
   flushDocument(id) {

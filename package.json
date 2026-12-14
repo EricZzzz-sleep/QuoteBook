@@ -14,7 +14,7 @@
     "build:win": "npm run icons && npm run build:backend && electron-builder --win nsis --publish never",
     "build:vendor": "node scripts/build_vendor.js",
     "build:editor": "node scripts/build_editor.js",
-    "check:frontend": "node --check frontend/lib/util.js && node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
+    "check:frontend": "node --check frontend/lib/util.js && node --check frontend/pdf-view.js && node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
     "test:browser": "npm run build:editor && playwright test"
   },
   "build": {

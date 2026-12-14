@@ -45,7 +45,7 @@ class WritingApiTests(TestCase):
         for value in [None, [], {"type": "script"}, {"type": "doc", "content": [{"type": "text", "text": "click", "marks": [{"type": "link", "attrs": {"href": "javascript:alert(1)"}}]}]}]:
             response = self.client.post('/api/documents/', {"content": value}, content_type='application/json')
             self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.client.post('/api/documents/', {"schemaVersion": 2}, content_type='application/json').status_code, 400)
+        self.assertEqual(self.client.post('/api/documents/', {"schemaVersion": 3}, content_type='application/json').status_code, 400)
         self.assertFalse(WritingDocument.objects.exists())
 
     def test_bad_body_and_ids_return_validation_errors(self):

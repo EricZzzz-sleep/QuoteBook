@@ -1,10 +1,17 @@
-import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions } from './writing-store.js';
+import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap } from './writing-store.js';
+import { openPdfDocument, renderPdfPage } from './pdf-view.js';
 import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
 const $ = selector => document.querySelector(selector);
-let bridge, store, quotes = [], books = [], editorController;
+let bridge, store, quotes = [], books = [], sources = [], documentsCache = [], citationIndex = new Map(), bookCitationMap = new Map(), editorController;
 let resolveReady;
 const readyPromise = new Promise(resolve => { resolveReady = resolve; });
+
+export function getCitationIndex() { return citationIndex; }
+export function getBookCitationMap() { return bookCitationMap; }
+export function getDocumentsCache() { return documentsCache; }
+export function getAllNormalizedQuotes() { return quotes; }
+export function getSourcesCache() { return sources; }
 
 function download(name, text, type = 'text/markdown') { bridge.downloadTextFile(name, text, type); }
 function status(error) { bridge.showStatus(error.message || 'Please try again.', 'error'); }
@@ -12,13 +19,26 @@ function status(error) { bridge.showStatus(error.message || 'Please try again.',
 export async function initializeWorkspace(context, loadedBooks) {
   bridge = context;
   store = new WritingStore(context.apiBase);
-  await store.initialize();
+  documentsCache = await store.initialize();
+  citationIndex = buildCitationIndex(documentsCache);
+  bookCitationMap = buildBookCitationMap(documentsCache);
   await loadQuotes(loadedBooks);
   await store.migrateProjects(quotes);
   if (document.body.dataset.page === 'editor') {
     const { mountEditor } = await import('./assets/editor.bundle.js');
-    editorController = await mountEditor({ store, getQuotes: () => quotes, getBooks: () => books, reloadQuotes: loadQuotes,
-      editQuote: openQuoteDialog, download, html, fileName, showStatus: bridge.showStatus });
+    editorController = await mountEditor({
+      store,
+      getQuotes: () => quotes,
+      getBooks: () => books,
+      getSources: () => sources,
+      reloadQuotes: loadQuotes,
+      editQuote: openQuoteDialog,
+      pdfView: { openPdfDocument, renderPdfPage },
+      download,
+      html,
+      fileName,
+      showStatus: bridge.showStatus,
+    });
   }
   await renderDesk();
   renderLibrary();
@@ -31,12 +51,16 @@ export async function initializeWorkspace(context, loadedBooks) {
 
 async function loadQuotes(loadedBooks) {
   books = loadedBooks || await bridge.getSavedBooks();
+  sources = await store.listSources();
   quotes = normalizeQuotes(books, await store.listManualQuotes());
   return quotes;
 }
 
 export async function refreshWorkspace(loadedBooks) {
   if (!store) return;
+  documentsCache = await store.listDocuments();
+  citationIndex = buildCitationIndex(documentsCache);
+  bookCitationMap = buildBookCitationMap(documentsCache);
   await loadQuotes(loadedBooks);
   await renderDesk();
   renderLibrary();
@@ -85,15 +109,22 @@ function renderLibrary() {
   const render = () => {
     const visible = quotes.filter(q => quoteMatches(q, search.value, source.value, tag.value));
     $('[data-library-count]').textContent = `${visible.length} ${visible.length === 1 ? 'quote' : 'quotes'}`;
-    list.innerHTML = visible.length ? visible.map(q => `
+    list.innerHTML = visible.length ? visible.map(q => {
+      const refs = citationIndex.get(quoteKey(q)) || [];
+      const citedInHtml = refs.length
+        ? `<div class="cited-in-list" data-cited-in><span class="cited-in-label">Cited in:</span> ${refs.map(r => `<a class="cited-in-link" href="editor.html?id=${encodeURIComponent(r.documentId)}">${html(r.title)}</a>`).join(' ')}</div>`
+        : '';
+      return `
       <article class="library-quote">
-        <div class="quote-card-topline"><span class="source-citation">${html(citation(q))}</span><span class="note-type">${q.kind === 'pdf' ? 'PDF passage' : 'Pasted passage'}</span></div>
+        <div class="quote-card-topline"><span class="source-citation"><span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>${html(citation(q))}</span><span class="note-type">${q.kind === 'pdf' ? 'PDF passage' : 'Pasted passage'}</span></div>
         <blockquote>${html(q.quote)}</blockquote>
         ${q.note ? `<p class="quote-annotation">${html(q.note)}</p>` : ''}
+        ${citedInHtml}
         <div class="quote-footer"><div class="quote-keywords">${(q.tags || []).map(tag => `<button class="keyword-chip" data-filter-library-tag="${html(tag)}">#${html(tag)}</button>`).join('')}</div>
         <div class="quote-actions">${q.kind === 'pdf' ? `<a class="text-link" href="reader.html?id=${encodeURIComponent(q.bookId)}&page=${encodeURIComponent(q.page || 1)}&mode=quotes">Open page ↗</a>` : ''}
         <button class="ghost-action" data-edit-quote-key="${html(quoteKey(q))}">Edit</button><button class="ghost-action" data-delete-library-quote="${html(quoteKey(q))}">Delete</button></div></div>
-      </article>`).join('') : `<div class="writing-empty"><span class="writing-empty-mark" aria-hidden="true">“</span><h2>${quotes.length ? 'No matching passages.' : 'Words worth keeping.'}</h2><p>${quotes.length ? 'Try another keyword or source.' : 'Paste a quote from anywhere, or select a passage in a PDF. Add a thought of your own and bring it into your next draft.'}</p>${quotes.length ? '' : '<button class="primary-action" data-new-quote>Add your first quote</button>'}</div>`;
+      </article>`;
+    }).join('') : `<div class="writing-empty"><span class="writing-empty-mark" aria-hidden="true">“</span><h2>${quotes.length ? 'No matching passages.' : 'Words worth keeping.'}</h2><p>${quotes.length ? 'Try another keyword or source.' : 'Paste a quote from anywhere, or select a passage in a PDF. Add a thought of your own and bring it into your next draft.'}</p>${quotes.length ? '' : '<button class="primary-action" data-new-quote>Add your first quote</button>'}</div>`;
   };
   search.oninput = render; source.onchange = render; tag.onchange = render;
   list.onclick = event => { const button = event.target.closest('[data-filter-library-tag]'); if (button) { tag.value = button.dataset.filterLibraryTag; render(); } };

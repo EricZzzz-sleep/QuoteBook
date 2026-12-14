@@ -169,7 +169,7 @@ def check_dead_code_reachability() -> tuple[bool, str]:
 
 def check_offline_self_contained() -> tuple[bool, str]:
     url_re = re.compile(r"https?://[^\s'\"`<>)]+")
-    whitelist = ("http://www.w3.org/", "https://www.w3.org/", "https://example.org", "https://…")
+    whitelist = ("http://www.w3.org/", "https://www.w3.org/", "https://example.org", "https://…", "https://doi.org/")
     violations = []
     for ext in ("*.html", "*.js", "*.css"):
         for p in sorted((ROOT / "frontend").rglob(ext)):

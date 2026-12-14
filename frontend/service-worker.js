@@ -1,4 +1,4 @@
-const CACHE_NAME = "writing-notebook-v9";
+const CACHE_NAME = "writing-notebook-v10";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -11,6 +11,7 @@ const APP_SHELL = [
   "./app.js",
   "./workspace.js",
   "./writing-store.js",
+  "./pdf-view.js",
   "./lib/util.js",
   "./editor.html",
   "./assets/editor.bundle.js",

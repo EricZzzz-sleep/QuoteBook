@@ -6,12 +6,46 @@ from urllib.parse import urlsplit
 from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 
+from .citations import content_has_inline_citation
 from .models import ManualQuote, SOURCE_COLORS, Source, WritingDocument
 from .views import BIBLIO_FIELDS, clean_text, json_body_or_error, json_response, options_response
 
 
-NODE_TYPES = {"doc", "paragraph", "heading", "text", "bulletList", "orderedList", "listItem", "blockquote", "hardBreak", "sourcedQuote"}
+NODE_TYPES = {"doc", "paragraph", "heading", "text", "bulletList", "orderedList", "listItem", "blockquote", "hardBreak", "sourcedQuote", "inlineCitation"}
 MARK_TYPES = {"bold", "italic", "link"}
+INLINE_ITEM_LIMITS = {
+    "key": 200,
+    "quoteId": 80,
+    "bookId": 80,
+    "kind": 16,
+    "quote": 5000,
+    "note": 5000,
+    "sourceTitle": 160,
+    "author": 120,
+    "color": 40,
+    "year": 16,
+}
+
+
+def valid_inline_citation_item(item):
+    if not isinstance(item, dict):
+        return False
+    allowed = set(INLINE_ITEM_LIMITS) | {"page", "missing"}
+    if not set(item.keys()).issubset(allowed):
+        return False
+    if not isinstance(item.get("key"), str) or not item["key"].strip():
+        return False
+    for field, max_len in INLINE_ITEM_LIMITS.items():
+        if field in item:
+            val = item[field]
+            if not isinstance(val, str) or len(val) > max_len:
+                return False
+    page = item.get("page")
+    if page is not None and (type(page) is not int or page < 1):
+        return False
+    if "missing" in item and type(item["missing"]) is not bool:
+        return False
+    return True
 
 
 def valid_content(value):
@@ -35,6 +69,12 @@ def valid_content(value):
                 return False
             page = attrs.get("page")
             if page is not None and (type(page) is not int or page < 1):
+                return False
+        if node["type"] == "inlineCitation":
+            items = attrs.get("items")
+            if not isinstance(items, list) or not (1 <= len(items) <= 8):
+                return False
+            if not all(valid_inline_citation_item(item) for item in items):
                 return False
         marks = node.get("marks", [])
         if not isinstance(marks, list):
@@ -62,7 +102,7 @@ def valid_content(value):
         if kind in {"bulletList", "orderedList"}:
             return bool(children) and all(child == "listItem" for child in child_types)
         if kind in {"paragraph", "heading"}:
-            return all(child in {"text", "hardBreak"} for child in child_types)
+            return all(child in {"text", "hardBreak", "inlineCitation"} for child in child_types)
         return not children
 
     try:
@@ -140,15 +180,22 @@ def record_id(value):
         return None
 
 
-def document_fields(data):
+def document_fields(data, existing_schema_version=1):
     fields = {}
     if "title" in data:
         fields["title"] = clean_text(data["title"], 160) or "Untitled document"
-    if "schemaVersion" in data and (type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1):
-        return None, "Unsupported document format."
+    requested_version = data.get("schemaVersion")
+    if "schemaVersion" in data:
+        if type(requested_version) is not int or requested_version not in (1, 2):
+            return None, "Unsupported document format."
+        fields["schema_version"] = requested_version
     if "content" in data:
         if not valid_content(data["content"]):
             return None, "Invalid document content."
+        has_inline = content_has_inline_citation(data["content"])
+        effective_version = fields.get("schema_version", existing_schema_version)
+        if has_inline and effective_version != 2:
+            return None, "Documents with inline citations must use schemaVersion 2."
         fields["content"] = data["content"]
     return fields, None
 
@@ -201,7 +248,7 @@ def document_detail(request, document_id):
         if type(data.get("revision")) is not int or data["revision"] != document.revision:
             return json_response({"error": "This document changed elsewhere. Your local draft has been kept.",
                                   "document": serialize_document(document)}, status=409)
-        fields, error = document_fields(data)
+        fields, error = document_fields(data, existing_schema_version=document.schema_version)
         if error:
             return json_response({"error": error}, status=400)
         for key, value in fields.items():

@@ -19,9 +19,9 @@ def serve_legacy_frontend(request, path):
 
 
 FRONTEND_PATTERN = (
-    r"(?:app\.js|workspace\.js|writing-store\.js|styles\.css|service-worker\.js|"
+    r"(?:app\.js|workspace\.js|writing-store\.js|pdf-view\.js|styles\.css|service-worker\.js|"
     r"manifest\.webmanifest|index\.html|editor\.html|shelf\.html|notes\.html|"
-    r"quotes\.html|study\.html|reader\.html|assets/.*|lib/.*)"
+    r"quotes\.html|study\.html|reader\.html|synthesis\.html|assets/.*|lib/.*)"
 )
 
 urlpatterns = [

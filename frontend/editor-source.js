@@ -1,10 +1,19 @@
-import { Editor, Node } from '@tiptap/core';
+import { Editor, Extension, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
+import Suggestion from '@tiptap/suggestion';
 import { Selection } from '@tiptap/pm/state';
-import { citation, sourceSnapshot, quoteKey, quoteMatches, sourceOptions, documentMarkdown } from './writing-store.js';
+import {
+  citation,
+  sourceSnapshot,
+  quoteKey,
+  quoteMatches,
+  sourceOptions,
+  formatInlinePillLabel,
+  formatDocumentWithBibliography,
+} from './writing-store.js';
 
 export async function mountEditor(context) {
-  const { store, getQuotes, getBooks, reloadQuotes, editQuote, html, download, fileName, showStatus } = context;
+  const { store, getQuotes, getBooks, getSources, reloadQuotes, editQuote, pdfView, html, download, fileName, showStatus } = context;
   const $ = selector => document.querySelector(selector);
   const id = new URLSearchParams(location.search).get('id');
   let documentRecord = id ? await store.getDocument(id) : null;
@@ -63,7 +72,6 @@ export async function mountEditor(context) {
       setSaveStatus('Could not save on this device. Keep this page open or export your draft.', true);
       throw error;
     });
-    // Attach a rejection handler immediately; navigation and retries still await the original promise.
     pendingLocal.catch(() => {});
     saveTimer = setTimeout(saveRemote, 500);
     return pendingLocal;
@@ -81,10 +89,369 @@ export async function mountEditor(context) {
     }
   }
 
+  // ---------- Accessible Hover / Focus Citation Preview Popover ----------
+  let popoverEl = null;
+  let popoverHideTimer = null;
+
+  function closeCitationPopover() {
+    window.clearTimeout(popoverHideTimer);
+    if (popoverEl) {
+      popoverEl.remove();
+      popoverEl = null;
+    }
+  }
+
+  function openCitationPopover(anchorEl, items) {
+    window.clearTimeout(popoverHideTimer);
+    closeCitationPopover();
+    const pop = document.createElement('div');
+    pop.className = 'citation-popover';
+    pop.dataset.citationPopover = '';
+    pop.setAttribute('role', 'region');
+    pop.setAttribute('aria-label', 'Citation preview');
+    pop.innerHTML = items.map((item, idx) => `
+      <div class="citation-popover-item">
+        <div class="citation-popover-head">
+          <span class="swatch-dot ${html(item.color || 'cover-teal')}" aria-hidden="true"></span>
+          <strong>${html(citation(item))}</strong>
+          <button class="text-button" type="button" data-peek-item="${idx}">Peek source</button>
+        </div>
+        <blockquote>${html(item.quote || '')}</blockquote>
+        ${item.note ? `<p class="citation-popover-note">${html(item.note)}</p>` : ''}
+      </div>
+    `).join('');
+    document.body.append(pop);
+    const rect = anchorEl.getBoundingClientRect();
+    const top = Math.min(rect.bottom + 8, window.innerHeight - 240);
+    const left = Math.min(Math.max(rect.left, 12), Math.max(12, window.innerWidth - 360));
+    pop.style.top = `${Math.max(12, top)}px`;
+    pop.style.left = `${left}px`;
+    pop.onmouseenter = () => window.clearTimeout(popoverHideTimer);
+    pop.onmouseleave = () => { popoverHideTimer = window.setTimeout(closeCitationPopover, 200); };
+    pop.onclick = (event) => {
+      const btn = event.target.closest('[data-peek-item]');
+      if (!btn) return;
+      const item = items[Number(btn.dataset.peekItem)];
+      closeCitationPopover();
+      if (item) openSourcePeek(item);
+    };
+    popoverEl = pop;
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && popoverEl) {
+      event.preventDefault();
+      closeCitationPopover();
+    }
+  });
+
+  // ---------- Live Source Peek Panel (in right rail, preserves editor cursor/scroll) ----------
+  const peekPanel = $('[data-source-peek]');
+  const peekTitle = $('[data-peek-title]');
+  const peekMeta = $('[data-peek-meta]');
+  const peekNav = $('[data-peek-nav]');
+  const peekPrev = $('[data-peek-prev]');
+  const peekNext = $('[data-peek-next]');
+  const peekPageLabel = $('[data-peek-page-label]');
+  const peekFullReader = $('[data-peek-full-reader]');
+  const peekStage = $('[data-peek-stage]');
+  const peekCanvas = $('[data-peek-canvas]');
+  const peekHighlights = $('[data-peek-highlights]');
+  const peekTextLayer = $('[data-peek-text-layer]');
+  const peekManual = $('[data-peek-manual]');
+  let peekState = null;
+
+  function closeSourcePeek() {
+    if (!peekPanel) return;
+    peekPanel.hidden = true;
+    peekState = null;
+    restoreSelection();
+    editor?.commands.focus();
+  }
+
+  $('[data-peek-close]')?.addEventListener('click', closeSourcePeek);
+
+  async function renderPeekPage(pageNum) {
+    if (!peekState || !peekState.pdf) return;
+    const stageWidth = Math.max((peekStage?.clientWidth || 340) - 16, 200);
+    const liveQuote = getQuotes().find(q => quoteKey(q) === peekState.item.key);
+    const anchorItems = liveQuote?.anchor?.rects?.length
+      ? [{ quoteId: liveQuote.id, quote: liveQuote.quote, color: liveQuote.color || peekState.book.color || 'cover-teal', rects: liveQuote.anchor.rects }]
+      : [];
+    const rendered = await pdfView.renderPdfPage({
+      pdf: peekState.pdf,
+      pageNumber: pageNum,
+      canvas: peekCanvas,
+      textLayer: peekTextLayer,
+      highlightLayer: peekHighlights,
+      maxWidth: stageWidth,
+      maxHeight: 480,
+      zoom: 1,
+      anchorItems,
+      highlightQuery: peekState.item.quote || '',
+      highlightColor: peekState.book.color || peekState.item.color || 'cover-teal',
+    });
+    peekState.page = rendered.pageNumber;
+    const frame = peekCanvas.parentElement;
+    if (frame) {
+      frame.style.width = `${rendered.width}px`;
+      frame.style.height = `${rendered.height}px`;
+    }
+    peekPageLabel.textContent = `Page ${rendered.pageNumber} of ${peekState.pdf.numPages}`;
+    peekPrev.disabled = rendered.pageNumber <= 1;
+    peekNext.disabled = rendered.pageNumber >= peekState.pdf.numPages;
+    peekFullReader.href = `reader.html?id=${encodeURIComponent(peekState.book.id)}&page=${encodeURIComponent(rendered.pageNumber)}&draft=${encodeURIComponent(id)}`;
+  }
+
+  peekPrev?.addEventListener('click', () => peekState && renderPeekPage(peekState.page - 1));
+  peekNext?.addEventListener('click', () => peekState && renderPeekPage(peekState.page + 1));
+
+  async function openSourcePeek(item) {
+    if (!peekPanel || !item) return;
+    const prevScrollY = window.scrollY;
+    // On mobile, open the drawer so the peek panel is visible
+    if (window.matchMedia('(max-width: 1000px)').matches && !drawerOpen) {
+      drawerTrigger?.click();
+    }
+    peekPanel.hidden = false;
+    peekTitle.textContent = item.sourceTitle || 'Source';
+    peekMeta.textContent = citation(item);
+
+    const book = item.bookId ? getBooks().find(b => String(b.id) === String(item.bookId)) : null;
+    if (book && (book.pdfUrl || book.pdfBlob) && pdfView) {
+      peekManual.hidden = true;
+      peekStage.hidden = false;
+      peekNav.hidden = false;
+      peekFullReader.hidden = false;
+      peekPageLabel.textContent = 'Loading PDF…';
+      try {
+        const pdf = await pdfView.openPdfDocument(book);
+        peekState = { book, pdf, item, page: item.page || 1 };
+        await renderPeekPage(item.page || 1);
+      } catch (err) {
+        peekStage.hidden = true;
+        peekNav.hidden = true;
+        peekManual.hidden = false;
+        peekManual.innerHTML = `<p>${html(err.message || 'Could not load PDF preview.')}</p><blockquote>${html(item.quote || '')}</blockquote>`;
+      }
+    } else {
+      peekStage.hidden = true;
+      peekNav.hidden = true;
+      peekFullReader.hidden = true;
+      peekManual.hidden = false;
+      peekManual.innerHTML = `<blockquote>${html(item.quote || '')}</blockquote>${item.note ? `<p class="quote-annotation">${html(item.note)}</p>` : ''}`;
+    }
+    window.scrollTo({ top: prevScrollY });
+  }
+
+  // ---------- Multi-source Inline Citation Picker Dialog ----------
+  function openCitationPicker(replaceRange = null) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'writing-dialog citation-picker-dialog';
+    dialog.setAttribute('aria-labelledby', 'cite-picker-title');
+    dialog.innerHTML = `<form class="citation-picker-form">
+      <div class="section-header">
+        <div><p class="eyebrow">Cross-text citation</p><h2 id="cite-picker-title">Cite passages</h2></div>
+        <button class="dialog-close" type="button" aria-label="Close citation picker" data-cancel>×</button>
+      </div>
+      <label class="field-label"><span class="sr-only">Filter passages to cite</span><input class="field-input" type="search" data-cite-search placeholder="Search across all books and quotes…"></label>
+      <div class="citation-picker-list" data-cite-list></div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <span class="citation-picker-count" data-cite-count>0 selected (1–8)</span>
+        <button class="ghost-action" type="button" data-cancel>Cancel</button>
+        <button class="primary-action" type="submit" disabled>Insert citation</button>
+      </div>
+    </form>`;
+    document.body.append(dialog);
+
+    const searchInput = dialog.querySelector('[data-cite-search]');
+    const listSlot = dialog.querySelector('[data-cite-list]');
+    const countSlot = dialog.querySelector('[data-cite-count]');
+    const submitBtn = dialog.querySelector('[type=submit]');
+    const errorSlot = dialog.querySelector('.form-error');
+    const selectedKeys = new Set();
+
+    const renderList = () => {
+      const matches = getQuotes().filter(q => quoteMatches(q, searchInput.value, '', ''));
+      listSlot.innerHTML = matches.length ? matches.map(q => {
+        const key = quoteKey(q);
+        const checked = selectedKeys.has(key) ? 'checked' : '';
+        return `<label class="citation-picker-row">
+          <input type="checkbox" value="${html(key)}" ${checked}>
+          <span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>
+          <div class="citation-picker-body">
+            <strong>${html(citation(q))}</strong>
+            <span>${html((q.quote || '').slice(0, 140))}</span>
+          </div>
+        </label>`;
+      }).join('') : '<p class="empty-state">No quotes found. Add a quote in your library first.</p>';
+      countSlot.textContent = `${selectedKeys.size} selected (1–8)`;
+      submitBtn.disabled = selectedKeys.size < 1 || selectedKeys.size > 8;
+    };
+
+    searchInput.oninput = renderList;
+    listSlot.onchange = (event) => {
+      const cb = event.target.closest('input[type=checkbox]');
+      if (!cb) return;
+      if (cb.checked) {
+        if (selectedKeys.size >= 8) {
+          cb.checked = false;
+          errorSlot.textContent = 'Select at most 8 passages per citation.';
+          errorSlot.hidden = false;
+          return;
+        }
+        selectedKeys.add(cb.value);
+      } else {
+        selectedKeys.delete(cb.value);
+      }
+      errorSlot.hidden = true;
+      countSlot.textContent = `${selectedKeys.size} selected (1–8)`;
+      submitBtn.disabled = selectedKeys.size < 1 || selectedKeys.size > 8;
+    };
+
+    dialog.querySelectorAll('[data-cancel]').forEach(btn => { btn.onclick = () => dialog.close(); });
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      restoreSelection();
+      editor.commands.focus();
+    }, { once: true });
+
+    dialog.querySelector('form').onsubmit = (event) => {
+      event.preventDefault();
+      const all = getQuotes();
+      const items = [...selectedKeys].map(k => all.find(q => quoteKey(q) === k)).filter(Boolean).map(sourceSnapshot);
+      if (!items.length) return;
+      dialog.close();
+      const chain = editor.chain().focus();
+      if (replaceRange) {
+        chain.deleteRange(replaceRange);
+      } else {
+        restoreSelection();
+      }
+      chain.insertContent([{ type: 'inlineCitation', attrs: { items } }, { type: 'text', text: ' ' }]).run();
+      renderSourceResults();
+    };
+
+    renderList();
+    dialog.showModal();
+    searchInput.focus();
+  }
+
+  // ---------- Custom Tiptap Nodes ----------
+  const InlineCitation = Node.create({
+    name: 'inlineCitation',
+    group: 'inline',
+    inline: true,
+    atom: true,
+    selectable: true,
+    addAttributes() {
+      return {
+        items: {
+          default: [],
+          parseHTML: el => {
+            try { return JSON.parse(el.dataset.inlineCitation || '[]'); } catch { return []; }
+          },
+          renderHTML: attrs => ({ 'data-inline-citation': JSON.stringify(attrs.items || []) }),
+        },
+      };
+    },
+    parseHTML() {
+      return [{ tag: 'span[data-inline-citation]' }];
+    },
+    renderHTML({ node }) {
+      const items = node.attrs.items || [];
+      return ['span', { class: 'inline-citation', 'data-inline-citation': JSON.stringify(items) }, formatInlinePillLabel(items)];
+    },
+    addNodeView() {
+      return ({ node }) => {
+        let current = node;
+        const dom = document.createElement('span');
+        dom.className = 'inline-citation';
+        dom.tabIndex = 0;
+        dom.setAttribute('role', 'button');
+        dom.contentEditable = 'false';
+
+        const redraw = () => {
+          const items = current.attrs.items || [];
+          const label = formatInlinePillLabel(items);
+          const fullCitations = items.map(citation).join('; ');
+          dom.dataset.inlineCitation = JSON.stringify(items);
+          dom.setAttribute('aria-label', `Citation: ${fullCitations}. Press Enter or click to peek source.`);
+          const dots = items.slice(0, 3).map(it => `<span class="inline-dot ${html(it.color || 'cover-teal')}" aria-hidden="true"></span>`).join('');
+          dom.innerHTML = `${dots}<span class="inline-citation-label">${html(label)}</span>`;
+        };
+
+        dom.addEventListener('mouseenter', () => openCitationPopover(dom, current.attrs.items || []));
+        dom.addEventListener('mouseleave', () => { popoverHideTimer = window.setTimeout(closeCitationPopover, 250); });
+        dom.addEventListener('focus', () => openCitationPopover(dom, current.attrs.items || []));
+        dom.addEventListener('blur', (event) => {
+          if (!popoverEl || !popoverEl.contains(event.relatedTarget)) {
+            popoverHideTimer = window.setTimeout(closeCitationPopover, 150);
+          }
+        });
+        dom.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closeCitationPopover();
+          const list = current.attrs.items || [];
+          const preferred = list.find(it => it.kind === 'pdf' && it.bookId) || list[0];
+          if (preferred) openSourcePeek(preferred);
+        });
+        dom.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            closeCitationPopover();
+            const list = current.attrs.items || [];
+            const preferred = list.find(it => it.kind === 'pdf' && it.bookId) || list[0];
+            if (preferred) openSourcePeek(preferred);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            closeCitationPopover();
+          }
+        });
+
+        redraw();
+        return {
+          dom,
+          update(next) {
+            if (next.type.name !== 'inlineCitation') return false;
+            current = next;
+            redraw();
+            return true;
+          },
+          stopEvent: () => true,
+          ignoreMutation: () => true,
+        };
+      };
+    },
+  });
+
+  const CitationSuggestion = Extension.create({
+    name: 'citationSuggestion',
+    addProseMirrorPlugins() {
+      return [
+        Suggestion({
+          editor: this.editor,
+          char: '@',
+          allowSpaces: false,
+          startOfLine: false,
+          render: () => ({
+            onStart(props) {
+              openCitationPicker(props.range);
+            },
+            onUpdate() {},
+            onExit() {},
+          }),
+        }),
+      ];
+    },
+  });
+
   const SourcedQuote = Node.create({
     name: 'sourcedQuote', group: 'block', atom: true, selectable: true,
     addAttributes() {
-      return Object.fromEntries(Object.entries({ key: '', quoteId: '', bookId: '', kind: 'manual', quote: '', note: '', sourceTitle: '', author: '', page: null, missing: false }).map(([name, value]) => [name, { default: value }]));
+      return Object.fromEntries(Object.entries({ key: '', quoteId: '', bookId: '', kind: 'manual', quote: '', note: '', sourceTitle: '', author: '', page: null, color: 'cover-teal', year: '', missing: false }).map(([name, value]) => [name, { default: value }]));
     },
     parseHTML() {
       return [{ tag: 'figure[data-quote-snapshot]', getAttrs: element => {
@@ -105,19 +472,23 @@ export async function mountEditor(context) {
         const passage = document.createElement('blockquote');
         const caption = document.createElement('figcaption');
         const actions = document.createElement('div'); actions.className = 'sourced-quote-actions';
+        const peek = document.createElement('button'); peek.type = 'button'; peek.textContent = 'Peek source';
         const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Open source ↗';
         const replace = document.createElement('button'); replace.type = 'button'; replace.textContent = 'Update from source';
         const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove';
-        actions.append(open, replace, remove); dom.append(label, passage, caption, actions);
+        actions.append(peek, open, replace, remove); dom.append(label, passage, caption, actions);
         const redraw = () => {
           passage.textContent = current.attrs.quote;
           caption.textContent = citation(current.attrs);
           open.hidden = current.attrs.kind !== 'pdf';
-          open.disabled = !getBooks().some(book => String(book.id) === current.attrs.bookId);
+          const hasBook = getBooks().some(book => String(book.id) === current.attrs.bookId);
+          open.disabled = !hasBook;
+          peek.disabled = current.attrs.kind === 'pdf' && !hasBook;
           replace.disabled = !getQuotes().some(quote => quoteKey(quote) === current.attrs.key);
           replace.title = replace.disabled ? 'This library quote is no longer available. Your copy is kept.' : 'Replace this copy with the current library quote';
           dom.dataset.quoteSnapshot = JSON.stringify(current.attrs);
         };
+        peek.onclick = () => openSourcePeek(current.attrs);
         open.onclick = () => navigate(`reader.html?id=${encodeURIComponent(current.attrs.bookId)}&page=${encodeURIComponent(current.attrs.page || 1)}&draft=${encodeURIComponent(id)}`);
         replace.onclick = async () => {
           try {
@@ -139,20 +510,29 @@ export async function mountEditor(context) {
 
   editor = new Editor({
     element: $('[data-rich-editor]'),
-    extensions: [StarterKit.configure({ heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false,
-      strike: false, underline: false, link: { openOnClick: false, autolink: false, defaultProtocol: 'https' } }), SourcedQuote],
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false,
+        strike: false, underline: false, link: { openOnClick: false, autolink: false, defaultProtocol: 'https' },
+      }),
+      SourcedQuote,
+      InlineCitation,
+      CitationSuggestion,
+    ],
     content: documentRecord.content,
-    editorProps: { attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document body', spellcheck: 'true', 'data-placeholder': 'Start with a thought. Bring in a quote when you need one.' } },
+    editorProps: { attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document body', spellcheck: 'true', 'data-placeholder': 'Start with a thought. Type @ to cite across texts, or insert a quote block.' } },
     onUpdate: () => { stage(); if (sourceTab === 'used') renderSourceResults(); updateToolbar(); },
     onSelectionUpdate: ({ editor: instance }) => { savedSelection = instance.state.selection.toJSON(); updateToolbar(); },
   });
   restoreSelection();
   title.oninput = () => { document.title = `${title.value || 'Untitled document'} | QuoteBook`; stage(); };
   title.onblur = () => { if (!title.value.trim()) title.value = 'Untitled document'; };
+
   function updateToolbar() {
     if (!editor) return;
     for (const button of document.querySelectorAll('[data-format]')) {
       const command = button.dataset.format;
+      if (command === 'cite') continue;
       const active = command === 'h2' || command === 'h3' ? editor.isActive('heading', { level: Number(command[1]) }) : editor.isActive(command);
       if (!['undo', 'redo'].includes(command)) button.setAttribute('aria-pressed', String(active));
       if (command === 'undo') button.disabled = !editor.can().undo();
@@ -162,6 +542,7 @@ export async function mountEditor(context) {
   document.querySelectorAll('[data-format]').forEach(button => {
     button.onmousedown = event => event.preventDefault();
     button.onclick = () => {
+      if (button.dataset.format === 'cite') { openCitationPicker(); return; }
       restoreSelection();
       const chain = editor.chain().focus();
       const commands = { bold: () => chain.toggleBold(), italic: () => chain.toggleItalic(), h2: () => chain.toggleHeading({ level: 2 }),
@@ -188,16 +569,39 @@ export async function mountEditor(context) {
     dialog.showModal();
   }
 
-  function usedKeys() {
-    const keys = new Set(); editor.state.doc.descendants(node => { if (node.type.name === 'sourcedQuote') keys.add(node.attrs.key); }); return keys;
+  function usedCitationStats() {
+    const keys = new Set();
+    const bySource = new Map();
+    const countItem = (attrs) => {
+      if (attrs?.key) keys.add(attrs.key);
+      const label = attrs?.sourceTitle || 'Untitled source';
+      bySource.set(label, (bySource.get(label) || 0) + 1);
+    };
+    editor.state.doc.descendants(node => {
+      if (node.type.name === 'sourcedQuote') countItem(node.attrs);
+      else if (node.type.name === 'inlineCitation') (node.attrs.items || []).forEach(countItem);
+    });
+    return { keys, bySource };
   }
+
   function renderSourceResults() {
-    const used = usedKeys();
+    const { keys: used, bySource } = usedCitationStats();
+    const coverageSlot = $('[data-source-coverage]');
+    if (coverageSlot) {
+      if (sourceTab === 'used' && bySource.size) {
+        coverageSlot.hidden = false;
+        coverageSlot.innerHTML = `<span class="eyebrow">Evidence coverage</span><div class="coverage-chips">${[...bySource.entries()].map(([name, count]) => `<span class="coverage-chip">${html(name)} <strong>${count}</strong></span>`).join('')}</div>`;
+      } else {
+        coverageSlot.hidden = true;
+      }
+    }
+
     const records = getQuotes().filter(q => (sourceTab !== 'used' || used.has(quoteKey(q))) && quoteMatches(q, sourceQuery.value, sourceFilter.value, tagFilter.value));
     const list = $('[data-source-results]');
-    list.innerHTML = records.length ? records.map(q => `<article class="source-result"><span class="source-citation">${html(citation(q))}</span><blockquote>${html(q.quote)}</blockquote>${q.note ? `<p>${html(q.note)}</p>` : ''}<div class="source-result-actions"><button class="ghost-action" data-insert-quote="${html(quoteKey(q))}">Insert quote <span aria-hidden="true">↙</span></button><button class="text-button" data-source-edit="${html(quoteKey(q))}">Edit</button>${used.has(quoteKey(q)) ? '<span class="source-used">Used here</span>' : ''}</div></article>`).join('') : `<div class="source-empty"><span aria-hidden="true">“</span><h3>${sourceTab === 'used' ? 'Your sources will gather here.' : 'Find the words you need.'}</h3><p>${sourceTab === 'used' ? 'Insert a quote to keep its source alongside your writing. Copies of removed quotes stay in the document.' : 'Search another source or paste a passage into your quote library.'}</p></div>`;
+    list.innerHTML = records.length ? records.map(q => `<article class="source-result"><span class="source-citation"><span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>${html(citation(q))}</span><blockquote>${html(q.quote)}</blockquote>${q.note ? `<p>${html(q.note)}</p>` : ''}<div class="source-result-actions"><button class="ghost-action" data-insert-quote="${html(quoteKey(q))}">Insert quote <span aria-hidden="true">↙</span></button><button class="text-button" data-insert-inline="${html(quoteKey(q))}">Cite inline</button><button class="text-button" data-source-edit="${html(quoteKey(q))}">Edit</button>${used.has(quoteKey(q)) ? '<span class="source-used">Used here</span>' : ''}</div></article>`).join('') : `<div class="source-empty"><span aria-hidden="true">“</span><h3>${sourceTab === 'used' ? 'Your sources will gather here.' : 'Find the words you need.'}</h3><p>${sourceTab === 'used' ? 'Insert a quote or inline citation to keep its source alongside your writing.' : 'Search another source or paste a passage into your quote library.'}</p></div>`;
     $('[data-source-count]').textContent = `${records.length} ${records.length === 1 ? 'passage' : 'passages'}`;
   }
+
   function refreshSources() {
     const source = sourceFilter.value, tag = tagFilter.value;
     sourceFilter.innerHTML = '<option value="">All sources</option>' + sourceOptions(getQuotes()).map(([key, name]) => `<option value="${html(key)}">${html(name)}</option>`).join('');
@@ -206,12 +610,13 @@ export async function mountEditor(context) {
     if (sourceFilter.selectedIndex < 0) sourceFilter.value = '';
     if (tagFilter.selectedIndex < 0) tagFilter.value = '';
     renderSourceResults();
-    // Refresh availability controls without changing any quote snapshots or document content.
     for (const figure of document.querySelectorAll('.sourced-quote')) {
       const attrs = JSON.parse(figure.dataset.quoteSnapshot);
       const buttons = figure.querySelectorAll('button');
-      buttons[0].disabled = !getBooks().some(book => String(book.id) === attrs.bookId);
-      buttons[1].disabled = !getQuotes().some(q => quoteKey(q) === attrs.key);
+      const hasBook = getBooks().some(book => String(book.id) === attrs.bookId);
+      if (buttons[0]) buttons[0].disabled = attrs.kind === 'pdf' && !hasBook;
+      if (buttons[1]) buttons[1].disabled = !hasBook;
+      if (buttons[2]) buttons[2].disabled = !getQuotes().some(q => quoteKey(q) === attrs.key);
     }
   }
   sourceQuery.oninput = renderSourceResults; sourceFilter.onchange = renderSourceResults; tagFilter.onchange = renderSourceResults;
@@ -222,14 +627,19 @@ export async function mountEditor(context) {
   });
   $('[data-source-results]').onclick = async event => {
     const insert = event.target.closest('[data-insert-quote]');
+    const inlineBtn = event.target.closest('[data-insert-inline]');
     const edit = event.target.closest('[data-source-edit]');
-    const key = insert?.dataset.insertQuote || edit?.dataset.sourceEdit;
+    const key = insert?.dataset.insertQuote || inlineBtn?.dataset.insertInline || edit?.dataset.sourceEdit;
     if (!key) return;
     const quote = getQuotes().find(q => quoteKey(q) === key);
     if (!quote) return;
     if (edit) { await editQuote(quote); refreshSources(); return; }
     closeDrawer(false); restoreSelection();
-    editor.chain().focus().insertContent([{ type: 'sourcedQuote', attrs: sourceSnapshot(quote) }, { type: 'paragraph' }]).run();
+    if (inlineBtn) {
+      editor.chain().focus().insertContent([{ type: 'inlineCitation', attrs: { items: [sourceSnapshot(quote)] } }, { type: 'text', text: ' ' }]).run();
+    } else {
+      editor.chain().focus().insertContent([{ type: 'sourcedQuote', attrs: sourceSnapshot(quote) }, { type: 'paragraph' }]).run();
+    }
     renderSourceResults();
   };
   $('[data-add-source-quote]').onclick = async () => { await editQuote(); refreshSources(); };
@@ -261,7 +671,62 @@ export async function mountEditor(context) {
     }
   };
   matchMedia('(min-width: 1001px)').addEventListener('change', event => { if (event.matches && drawerOpen) closeDrawer(false); });
-  $('[data-export-document]').onclick = () => download(`${fileName(title.value)}.md`, documentMarkdown({ title: title.value, content: editor.getJSON() }));
+
+  $('[data-export-document]').onclick = () => {
+    const result = formatDocumentWithBibliography({ title: title.value, content: editor.getJSON() }, getBooks(), getSources ? getSources() : [], 'markdown');
+    download(`${fileName(title.value)}.md`, result.text);
+  };
+
+  $('[data-export-styled]')?.addEventListener('click', () => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'writing-dialog';
+    dialog.setAttribute('aria-labelledby', 'biblio-export-title');
+    dialog.innerHTML = `<form>
+      <div class="section-header"><div><p class="eyebrow">Citations & References</p><h2 id="biblio-export-title">Export with bibliography</h2></div><button class="dialog-close" type="button" aria-label="Close export dialog" data-cancel>×</button></div>
+      <label class="field-label"><span>Citation style</span>
+        <select class="field-input" name="style">
+          <option value="markdown">Markdown (default)</option>
+          <option value="apa">APA 7</option>
+          <option value="mla">MLA 9</option>
+          <option value="chicago">Chicago (Author-Date)</option>
+          <option value="bibtex">BibTeX (.bib)</option>
+        </select>
+      </label>
+      <div class="biblio-warning" data-biblio-warning hidden role="status"></div>
+      <pre class="biblio-preview" data-biblio-preview></pre>
+      <div class="modal-actions">
+        <button class="ghost-action" type="button" data-cancel>Cancel</button>
+        <button class="primary-action" type="submit">Download</button>
+      </div>
+    </form>`;
+    document.body.append(dialog);
+    const select = dialog.querySelector('select[name=style]');
+    const warning = dialog.querySelector('[data-biblio-warning]');
+    const preview = dialog.querySelector('[data-biblio-preview]');
+    let latest;
+    const refresh = () => {
+      latest = formatDocumentWithBibliography({ title: title.value, content: editor.getJSON() }, getBooks(), getSources ? getSources() : [], select.value);
+      if (latest.missingYearSources.length && select.value !== 'markdown') {
+        warning.hidden = false;
+        warning.textContent = `Missing publication year (degraded to n.d.): ${latest.missingYearSources.join(', ')}`;
+      } else {
+        warning.hidden = true;
+      }
+      preview.textContent = latest.text;
+    };
+    select.onchange = refresh;
+    dialog.querySelectorAll('[data-cancel]').forEach(btn => { btn.onclick = () => dialog.close(); });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.querySelector('form').onsubmit = (event) => {
+      event.preventDefault();
+      const ext = select.value === 'bibtex' ? 'bib' : 'md';
+      download(`${fileName(title.value)}-${select.value}.${ext}`, latest.text, 'text/plain');
+      dialog.close();
+    };
+    refresh();
+    dialog.showModal();
+  });
+
   $('[data-retry-save]').onclick = async () => { try { await stage(); await saveRemote(); } catch {} };
   $('[data-copy-draft]').onclick = async () => {
     try { const copy = await store.createDocument(`${title.value || 'Untitled document'} (recovered copy)`, editor.getJSON()); closing = true; location.href = `editor.html?id=${encodeURIComponent(copy.id)}`; }
@@ -280,9 +745,9 @@ export async function mountEditor(context) {
   });
   window.addEventListener('beforeunload', event => { if (localUnsafe && !closing) { event.preventDefault(); event.returnValue = ''; } });
   window.addEventListener('online', saveRemote);
-  window.addEventListener('pagehide', () => { clearTimeout(saveTimer); editor.destroy(); });
+  window.addEventListener('pagehide', () => { clearTimeout(saveTimer); closeCitationPopover(); editor.destroy(); });
   refreshSources(); updateToolbar();
   setSaveStatus(documentRecord.dirty ? 'Draft recovered on this device · syncing…' : documentRecord.storageMode === 'backend' ? 'Saved' : 'Saved on this device');
   if (documentRecord.dirty) saveRemote();
-  return { id, refreshSources, navigate };
+  return { id, refreshSources, navigate, insertContent: (nodes) => editor.chain().focus().insertContent(nodes).run() };
 }

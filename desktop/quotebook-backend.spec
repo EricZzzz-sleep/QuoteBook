@@ -28,6 +28,7 @@ a = Analysis(
         "books.migrations.0006_captures_sources_biblio",
         "books.migrations.0007_migrate_notes_and_sources",
         "books.backup_views",
+        "books.citations",
         "books.models",
         "books.middleware",
         "books.urls",
