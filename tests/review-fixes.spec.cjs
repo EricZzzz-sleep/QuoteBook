@@ -57,3 +57,31 @@ test('saving a quote from the reader keeps its anchor and offers the next step',
   expect(notes).toHaveLength(1);
   expect(notes[0].anchor?.rects?.length).toBeGreaterThan(0);
 });
+
+async function axeViolations(page) {
+  await page.addScriptTag({ path: require.resolve('axe-core') });
+  return page.evaluate(async () => (await axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } })).violations.map(v => v.id));
+}
+
+test('new review UI states pass axe: restore preview table and reader next-step', async ({ page, request }) => {
+  await gotoReady(page, '/');
+  await page.locator('[data-restore-writing]').click();
+  await page.locator('input[name=backupFile]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 3, manualQuotes: [{ id: 'f3b0b1b2-0000-4000-8000-000000000001', quote: 'Q' }] })) });
+  await expect(page.locator('[data-restore-preview] table')).toBeVisible();
+  expect(await axeViolations(page)).toEqual([]);
+  const book = (await (await request.post('/api/books/', { multipart: { pdf: { name: 'a.pdf', mimeType: 'application/pdf', buffer: pdfBuffer('Axe') }, title: 'Axe', totalPages: '4' } })).json()).book;
+  await gotoReady(page, `/reader.html?id=${book.id}`);
+  await page.locator('[data-note-form] textarea[name=quote]').fill('A passage worth keeping and thinking about.');
+  await page.locator('[data-note-form] button[type=submit]').click();
+  await expect(page.locator('[data-capture-next]')).toBeVisible();
+  expect(await axeViolations(page)).toEqual([]);
+});
+
+test('synthesis page fits every width and passes axe', async ({ page }) => {
+  for (const width of [1440, 1024, 768, 375, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoReady(page, '/synthesis.html');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  expect(await axeViolations(page)).toEqual([]);
+});
