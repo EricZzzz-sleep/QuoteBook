@@ -1,4 +1,4 @@
-"""Writing documents and manually entered sources; PDF captures keep their IDs."""
+"""Writing documents, manual quotes, and normalized bibliographic Sources."""
 import json
 import uuid
 from urllib.parse import urlsplit
@@ -6,8 +6,8 @@ from urllib.parse import urlsplit
 from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import ManualQuote, WritingDocument
-from .views import clean_text, json_body_or_error, json_response, options_response
+from .models import ManualQuote, SOURCE_COLORS, Source, WritingDocument
+from .views import BIBLIO_FIELDS, clean_text, json_body_or_error, json_response, options_response
 
 
 NODE_TYPES = {"doc", "paragraph", "heading", "text", "bulletList", "orderedList", "listItem", "blockquote", "hardBreak", "sourcedQuote"}
@@ -77,10 +77,56 @@ def serialize_document(document):
             "createdAt": document.created_at.isoformat(), "updatedAt": document.updated_at.isoformat()}
 
 
+def serialize_source(source):
+    data = {
+        "id": str(source.id),
+        "title": source.title,
+        "author": source.author,
+        "color": source.color or "cover-teal",
+        "createdAt": source.created_at.isoformat(),
+        "updatedAt": source.updated_at.isoformat(),
+    }
+    for json_key, model_field, _ in BIBLIO_FIELDS:
+        data[json_key] = getattr(source, model_field, "") or ""
+    return data
+
+
 def serialize_manual(quote):
-    return {"id": str(quote.id), "quote": quote.quote, "note": quote.note, "tags": quote.tags,
-            "sourceTitle": quote.source_title, "author": quote.author, "page": quote.page,
-            "createdAt": quote.created_at.isoformat(), "updatedAt": quote.updated_at.isoformat()}
+    source = quote.source
+    return {
+        "id": str(quote.id),
+        "sourceId": str(source.id) if source else "",
+        "quote": quote.quote,
+        "note": quote.note,
+        "tags": quote.tags,
+        "sourceTitle": source.title if source else quote.source_title,
+        "author": source.author if source else quote.author,
+        "color": (source.color if source else "") or "cover-teal",
+        "year": (source.year if source else "") or "",
+        "page": quote.page,
+        "createdAt": quote.created_at.isoformat(),
+        "updatedAt": quote.updated_at.isoformat(),
+    }
+
+
+def resolve_or_create_source(source_title: str, author: str = "", extra_biblio: dict | None = None) -> Source | None:
+    title = clean_text(source_title, 160)
+    if not title:
+        return None
+    author_clean = clean_text(author, 120)
+    existing = Source.objects.filter(title=title, author=author_clean).first()
+    if existing:
+        if extra_biblio:
+            changed = []
+            for field, val in extra_biblio.items():
+                if val and not getattr(existing, field, ""):
+                    setattr(existing, field, val)
+                    changed.append(field)
+            if changed:
+                existing.save(update_fields=[*changed, "updated_at"])
+        return existing
+    color = SOURCE_COLORS[Source.objects.count() % len(SOURCE_COLORS)]
+    return Source.objects.create(title=title, author=author_clean, color=color, **(extra_biblio or {}))
 
 
 def body(request):
@@ -194,7 +240,7 @@ def manual_quotes(request):
     if request.method == "OPTIONS":
         return options_response()
     if request.method == "GET":
-        return json_response({"quotes": [serialize_manual(q) for q in ManualQuote.objects.all()]})
+        return json_response({"quotes": [serialize_manual(q) for q in ManualQuote.objects.select_related("source").all()]})
     if request.method != "POST":
         return json_response({"error": "Method not allowed."}, status=405)
     data, error = body(request)
@@ -206,6 +252,10 @@ def manual_quotes(request):
     identity = record_id(data.get("id", uuid.uuid4()))
     if identity is None:
         return json_response({"error": "Invalid quote ID."}, status=400)
+    extra_biblio = {model_field: clean_text(data.get(json_key), limit) for json_key, model_field, limit in BIBLIO_FIELDS if json_key in data}
+    source = resolve_or_create_source(fields.get("source_title", ""), fields.get("author", ""), extra_biblio)
+    if source:
+        fields["source"] = source
     quote, created = ManualQuote.objects.get_or_create(id=identity, defaults=fields)
     return json_response({"quote": serialize_manual(quote)}, status=201 if created else 200)
 
@@ -217,7 +267,7 @@ def manual_quote_detail(request, quote_id):
     if request.method not in {"GET", "PATCH", "DELETE"}:
         return json_response({"error": "Method not allowed."}, status=405)
     identity = record_id(quote_id)
-    quote = ManualQuote.objects.filter(id=identity).first() if identity else None
+    quote = ManualQuote.objects.select_related("source").filter(id=identity).first() if identity else None
     if quote is None:
         return json_response({"error": "Quote not found."}, status=404)
     if request.method == "GET":
@@ -233,5 +283,71 @@ def manual_quote_detail(request, quote_id):
         return json_response({"error": error}, status=400)
     for key, value in fields.items():
         setattr(quote, key, value)
+    if "source_title" in fields or "author" in fields:
+        extra_biblio = {model_field: clean_text(data.get(json_key), limit) for json_key, model_field, limit in BIBLIO_FIELDS if json_key in data}
+        quote.source = resolve_or_create_source(quote.source_title, quote.author, extra_biblio)
     quote.save()
     return json_response({"quote": serialize_manual(quote)})
+
+
+@csrf_exempt
+def sources_collection(request):
+    if request.method == "OPTIONS":
+        return options_response()
+    if request.method == "GET":
+        return json_response({"sources": [serialize_source(s) for s in Source.objects.all()]})
+    if request.method != "POST":
+        return json_response({"error": "Method not allowed."}, status=405)
+    data, error = body(request)
+    if error is not None:
+        return error
+    title = clean_text(data.get("title"), 160)
+    if not title:
+        return json_response({"error": "Source title is required."}, status=400)
+    author = clean_text(data.get("author"), 120)
+    color = clean_text(data.get("color"), 40)
+    if color not in SOURCE_COLORS:
+        color = SOURCE_COLORS[Source.objects.count() % len(SOURCE_COLORS)]
+    extra = {model_field: clean_text(data.get(json_key), limit) for json_key, model_field, limit in BIBLIO_FIELDS if json_key in data}
+    source, created = Source.objects.get_or_create(title=title, author=author, defaults={"color": color, **extra})
+    if not created and extra:
+        for k, v in extra.items():
+            setattr(source, k, v)
+        source.save()
+    return json_response({"source": serialize_source(source)}, status=201 if created else 200)
+
+
+@csrf_exempt
+def source_detail(request, source_id):
+    if request.method == "OPTIONS":
+        return options_response()
+    if request.method not in {"GET", "PATCH", "DELETE"}:
+        return json_response({"error": "Method not allowed."}, status=405)
+    identity = record_id(source_id)
+    source = Source.objects.filter(id=identity).first() if identity else None
+    if source is None:
+        return json_response({"error": "Source not found."}, status=404)
+    if request.method == "GET":
+        return json_response({"source": serialize_source(source)})
+    if request.method == "DELETE":
+        source.delete()
+        return json_response({"deleted": True})
+    data, error = body(request)
+    if error is not None:
+        return error
+    if "title" in data:
+        title = clean_text(data["title"], 160)
+        if not title:
+            return json_response({"error": "Source title cannot be blank."}, status=400)
+        source.title = title
+    if "author" in data:
+        source.author = clean_text(data["author"], 120)
+    if "color" in data and data["color"] in SOURCE_COLORS:
+        source.color = data["color"]
+    for json_key, model_field, limit in BIBLIO_FIELDS:
+        if json_key in data:
+            setattr(source, model_field, clean_text(data[json_key], limit))
+    source.save()
+    # Keep denormalized ManualQuote title/author in sync when a Source is renamed
+    source.quotes.update(source_title=source.title, author=source.author)
+    return json_response({"source": serialize_source(source)})
