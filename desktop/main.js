@@ -179,6 +179,9 @@ async function startBackend() {
       ...process.env,
       QUOTEBOOK_DATA_DIR: dataDir,
       QUOTEBOOK_DEBUG: "0",
+      // Lets the backend date reading activity in the user's own time zone
+      // (Windows has no /etc/localtime for Python to read).
+      QUOTEBOOK_TIME_ZONE: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
       PORT: String(port),
     },
     stdio: isDev() ? "inherit" : "pipe",

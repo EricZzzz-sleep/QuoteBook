@@ -1,2 +1,4 @@
 Django>=5.0,<6.0
 waitress>=3.0,<4.0
+# IANA time zone data for zoneinfo on Windows (no system tz database there).
+tzdata>=2024.1

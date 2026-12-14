@@ -38,6 +38,11 @@ def load_or_create_secret_key(data_dir: Path) -> str:
 
 def detect_local_timezone() -> str:
     candidates = []
+    # Set by the desktop app from the OS (Intl API), which is the only reliable
+    # source on Windows, where /etc/localtime does not exist.
+    app_tz = os.environ.get("QUOTEBOOK_TIME_ZONE", "").strip()
+    if app_tz:
+        candidates.append(app_tz)
     tz_env = os.environ.get("TZ", "").strip()
     if tz_env:
         candidates.append(tz_env.lstrip(":"))
