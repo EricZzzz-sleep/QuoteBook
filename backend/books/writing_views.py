@@ -7,7 +7,7 @@ from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 
 from .models import ManualQuote, WritingDocument
-from .views import clean_text, json_response, options_response, parse_json_body
+from .views import clean_text, json_body_or_error, json_response, options_response
 
 
 NODE_TYPES = {"doc", "paragraph", "heading", "text", "bulletList", "orderedList", "listItem", "blockquote", "hardBreak", "sourcedQuote"}
@@ -84,10 +84,7 @@ def serialize_manual(quote):
 
 
 def body(request):
-    data, error = parse_json_body(request)
-    if error or not isinstance(data, dict):
-        return None, json_response({"error": error or "Request body must be a JSON object."}, status=400)
-    return data, None
+    return json_body_or_error(request)
 
 
 def record_id(value):
