@@ -103,7 +103,9 @@ def parse_book_id(book_id):
 def sanitize_pdf_filename(raw_name: str) -> str:
     leaf = re.split(r"[/\\]", str(raw_name or ""))[-1]
     leaf = leaf.replace("..", "")
-    cleaned = re.sub(r"[^A-Za-z0-9._ -]+", "_", leaf).strip(" .")
+    # Keep letters/digits of any script (e.g. 红楼梦.pdf); drop control chars and
+    # anything that could act as a path or shell metacharacter.
+    cleaned = re.sub(r"[^\w.\- ]+", "_", leaf, flags=re.UNICODE).strip(" .")
     if not cleaned:
         cleaned = "document.pdf"
     if not cleaned.lower().endswith(".pdf"):

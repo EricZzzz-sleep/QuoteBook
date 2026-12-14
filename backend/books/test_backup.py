@@ -146,3 +146,81 @@ class BackupRestoreTests(TestCase):
         # Invalid version & malformed payloads rejected
         self.assertEqual(self.client.post("/api/backup/restore/", data={"version": 99}, content_type="application/json").status_code, 400)
         self.assertEqual(self.client.post("/api/backup/restore/", data={"version": 3, "books": "nope"}, content_type="application/json").status_code, 400)
+
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA_ROOT)
+class BackupRestoreReviewRegressionTests(TestCase):
+    """Regressions found in the afbe7dc review."""
+
+    def restore(self, payload, dry_run=False):
+        url = "/api/backup/restore/" + ("?dry_run=1" if dry_run else "")
+        return self.client.post(url, json.dumps(payload), content_type="application/json")
+
+    def make_book(self):
+        pdf = SimpleUploadedFile("红楼梦.pdf", b"%PDF-1.4\n%%EOF", content_type="application/pdf")
+        res = self.client.post("/api/books/", {"title": "Dream", "author": "Cao", "totalPages": "10", "pdf": pdf})
+        self.assertEqual(res.status_code, 201)
+        return res.json()["book"]
+
+    def snapshot(self, quote):
+        return {"key": quote, "quoteId": quote, "kind": "manual", "quote": quote, "sourceTitle": "S", "author": "A", "page": 1}
+
+    def test_backups_larger_than_django_default_are_accepted(self):
+        big_note = "x" * (3 * 1024 * 1024)
+        payload = {"version": 3, "manualQuotes": [{"id": str(uuid.uuid4()), "quote": "Big", "note": big_note}]}
+        self.assertEqual(self.restore(payload).status_code, 200)
+
+    def test_unicode_pdf_filename_is_kept(self):
+        self.assertEqual(self.make_book()["fileName"], "红楼梦.pdf")
+
+    def test_unchanged_cluster_round_trip_is_not_a_conflict(self):
+        created = self.client.post("/api/clusters/", {
+            "title": "Card", "claimNote": "Bridge",
+            "items": [{"quoteKey": "manual:a", "relation": "supports", "snapshot": self.snapshot("a")},
+                      {"quoteKey": "manual:b", "relation": "contrasts", "snapshot": self.snapshot("b")}],
+        }, content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        backup = self.client.get("/api/backup/").json()
+        summary = self.restore(backup).json()["summary"]
+        self.assertEqual(summary["conflicts"]["synthesisClusters"], 0)
+        self.assertEqual(summary["unchanged"]["synthesisClusters"], 1)
+
+    def test_conflicting_document_reimport_is_idempotent(self):
+        doc = self.client.post("/api/documents/", {"title": "D", "content": {"type": "doc", "content": [{"type": "paragraph"}]}}, content_type="application/json").json()["document"]
+        backup = self.client.get("/api/backup/").json()
+        backup["documents"][0]["content"] = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Edited elsewhere"}]}]}
+        self.restore(backup)
+        self.restore(backup)
+        self.assertEqual(WritingDocument.objects.count(), 2)
+        self.assertTrue(WritingDocument.objects.filter(id=doc["id"]).exists())
+
+    def test_conflicting_manual_quote_and_capture_keep_both(self):
+        mq = self.client.post("/api/manual-quotes/", {"quote": "Original"}, content_type="application/json").json()["quote"]
+        book = self.make_book()
+        self.client.post(f"/api/books/{book['id']}/captures/", {"type": "notes", "quote": "Captured", "page": 2}, content_type="application/json")
+        backup = self.client.get("/api/backup/").json()
+        backup["manualQuotes"][0]["quote"] = "Edited elsewhere"
+        backup["books"][0]["notes"][0]["quote"] = "Captured, edited elsewhere"
+        summary = self.restore(backup).json()["summary"]
+        self.assertEqual(summary["conflicts"]["manualQuotes"], 1)
+        self.assertEqual(summary["conflicts"]["captures"], 1)
+        self.assertEqual(ManualQuote.objects.get(id=mq["id"]).quote, "Original")
+        self.assertTrue(ManualQuote.objects.filter(quote="Edited elsewhere").exists())
+        self.assertEqual(Capture.objects.filter(book_id=book["id"]).count(), 2)
+        # Re-importing the same backup adds nothing further.
+        self.restore(backup)
+        self.assertEqual(ManualQuote.objects.count(), 2)
+        self.assertEqual(Capture.objects.filter(book_id=book["id"]).count(), 2)
+
+    def test_malformed_review_count_does_not_crash_and_inline_docs_get_schema_2(self):
+        bid = str(uuid.uuid4())
+        inline = {"type": "inlineCitation", "attrs": {"items": [self.snapshot("q")]}}
+        payload = {
+            "version": 3,
+            "books": [{"id": bid, "title": "No PDF", "totalPages": 3, "notes": [{"id": "c1", "quote": "Q", "page": 1, "reviewCount": "abc"}]}],
+            "documents": [{"id": str(uuid.uuid4()), "title": "Inline", "schemaVersion": 1, "content": {"type": "doc", "content": [{"type": "paragraph", "content": [inline]}]}}],
+        }
+        res = self.restore(payload)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(Capture.objects.get(id="c1").review_count, 0)
+        self.assertEqual(WritingDocument.objects.get(title="Inline").schema_version, 2)

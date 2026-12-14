@@ -15,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .models import Book, Capture, ManualQuote, SOURCE_COLORS, Source, SynthesisCluster, WritingDocument
 from .synthesis_views import cluster_fields, serialize_cluster
+from .citations import content_has_inline_citation
 from .views import (
     BIBLIO_FIELDS,
     clean_text,
@@ -22,6 +23,7 @@ from .views import (
     json_response,
     options_response,
     parse_positive_int,
+    parse_review_count,
     sync_book_notes_from_captures,
 )
 from .writing_views import (
@@ -143,11 +145,39 @@ def validate_backup_payload(data: dict) -> str | None:
     return None
 
 
+def _same_capture(cap, book_id, quote, note, page) -> bool:
+    return str(cap.book_id) == str(book_id) and cap.quote == quote and (cap.note or "") == (note or "") and cap.page == page
+
+
+def _same_manual(mq, fields) -> bool:
+    return all((getattr(mq, key) or "") == (value or "") for key, value in fields.items() if hasattr(mq, key))
+
+
+def _comparable_items(items) -> list:
+    """Cluster items without derived fields (`missing` is computed on export)."""
+    cleaned = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        snapshot = item.get("snapshot") if isinstance(item.get("snapshot"), dict) else {}
+        snapshot = {k: v for k, v in snapshot.items() if k != "missing"}
+        cleaned.append({**{k: v for k, v in item.items() if k != "missing"}, "snapshot": snapshot})
+    return cleaned
+
+
+def _same_cluster(cluster, fields, title) -> bool:
+    return (
+        cluster.title == title
+        and (cluster.claim_note or "") == (fields.get("claim_note") or "")
+        and _comparable_items(cluster.items) == _comparable_items(fields["items"])
+    )
+
+
 def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
     summary = {
         "added": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0, "synthesisClusters": 0},
         "unchanged": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0, "synthesisClusters": 0},
-        "conflicts": {"documents": 0, "synthesisClusters": 0},
+        "conflicts": {"captures": 0, "manualQuotes": 0, "documents": 0, "synthesisClusters": 0},
         "conflictCopies": [],
     }
 
@@ -238,10 +268,20 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
                     "page": page,
                 }
                 existing_cap = Capture.objects.filter(id=cap_id).first()
-                if existing_cap:
+                if existing_cap and _same_capture(existing_cap, bid, quote_text, clean_text(raw_cap.get("note")), page):
+                    summary["unchanged"]["captures"] += 1
+                elif existing_cap and Capture.objects.filter(
+                    book_id=bid, quote=quote_text, note=clean_text(raw_cap.get("note")), page=page
+                ).exists():
+                    # A restored copy from an earlier import of this same backup.
                     summary["unchanged"]["captures"] += 1
                 else:
-                    summary["added"]["captures"] += 1
+                    if existing_cap:
+                        # Same id, different content (or another book): keep both.
+                        summary["conflicts"]["captures"] += 1
+                        cap_id = str(uuid.uuid4())
+                    else:
+                        summary["added"]["captures"] += 1
                     if not dry_run and book is not None:
                         tags = raw_cap.get("tags") if isinstance(raw_cap.get("tags"), list) else []
                         Capture.objects.create(
@@ -252,7 +292,7 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
                             tags=[clean_text(t, 32) for t in tags if clean_text(t)][:8],
                             page=page,
                             status=clean_text(raw_cap.get("status") or "new", 24) or "new",
-                            review_count=max(int(raw_cap.get("reviewCount") or 0), 0),
+                            review_count=parse_review_count(raw_cap.get("reviewCount")),
                             last_reviewed_at=clean_text(raw_cap.get("lastReviewedAt"), 64),
                             mastered_at=clean_text(raw_cap.get("masteredAt"), 64),
                             anchor=raw_cap.get("anchor") if isinstance(raw_cap.get("anchor"), dict) else None,
@@ -272,10 +312,16 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
             if not qid or err or not fields.get("quote"):
                 continue
             existing_mq = ManualQuote.objects.filter(id=qid).first()
-            if existing_mq:
+            if existing_mq and _same_manual(existing_mq, fields):
+                summary["unchanged"]["manualQuotes"] += 1
+            elif existing_mq and any(_same_manual(mq, fields) for mq in ManualQuote.objects.filter(quote=fields["quote"]).exclude(id=qid)):
                 summary["unchanged"]["manualQuotes"] += 1
             else:
-                summary["added"]["manualQuotes"] += 1
+                if existing_mq:
+                    summary["conflicts"]["manualQuotes"] += 1
+                    qid = uuid.uuid4()
+                else:
+                    summary["added"]["manualQuotes"] += 1
                 if not dry_run:
                     src = source_id_map.get(str(raw_mq.get("sourceId") or ""))
                     if src is None and fields.get("source_title"):
@@ -302,6 +348,8 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
             schema_version = raw_doc.get("schemaVersion", 1)
             if schema_version not in (1, 2):
                 schema_version = 1
+            if content_has_inline_citation(content):
+                schema_version = 2
 
             existing_doc = WritingDocument.objects.filter(id=did).first()
             if existing_doc is None:
@@ -314,6 +362,9 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
                         schema_version=schema_version,
                     )
             elif existing_doc.title == title and existing_doc.content == content:
+                summary["unchanged"]["documents"] += 1
+            elif WritingDocument.objects.filter(title=clean_text(f"{title} (restored copy)", 160), content=content).exists():
+                # This conflict was already preserved by an earlier import.
                 summary["unchanged"]["documents"] += 1
             else:
                 # Same ID but different content: preserve BOTH by creating a recovered copy!
@@ -343,10 +394,11 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
                 summary["added"]["synthesisClusters"] += 1
                 if not dry_run:
                     SynthesisCluster.objects.create(id=cid, **fields)
-            elif (
-                existing_cluster.title == fields["title"]
-                and existing_cluster.claim_note == fields.get("claim_note", "")
-                and existing_cluster.items == fields["items"]
+            elif _same_cluster(existing_cluster, fields, fields["title"]):
+                summary["unchanged"]["synthesisClusters"] += 1
+            elif any(
+                _same_cluster(c, fields, clean_text(f"{fields['title']} (restored copy)", 160))
+                for c in SynthesisCluster.objects.exclude(id=cid)
             ):
                 summary["unchanged"]["synthesisClusters"] += 1
             else:
@@ -404,7 +456,11 @@ def backup_restore(request):
     if request.method != "POST":
         return json_response({"error": "Method not allowed."}, status=405)
 
-    if len(request.body) > MAX_BACKUP_BYTES:
+    try:
+        declared = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_BACKUP_BYTES or len(request.body) > MAX_BACKUP_BYTES:
         return json_response({"error": "Backup exceeds the 50 MB limit."}, status=413)
 
     data, err_resp = json_body_or_error(request)

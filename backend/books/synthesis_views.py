@@ -67,7 +67,8 @@ def validate_cluster_items(raw_items):
         cleaned.append({
             "quoteKey": qkey,
             "relation": relation,
-            "snapshot": snapshot,
+            # `missing` is derived at read time; never persist a stale copy.
+            "snapshot": {k: v for k, v in snapshot.items() if k != "missing"},
         })
     return cleaned, None
 
