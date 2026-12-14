@@ -141,7 +141,8 @@ test('backup v3 export, full wipe, and UI restore round-trip works and preserves
   await page.locator('[data-restore-writing]').click();
   await page.locator('dialog input[type=file]').setInputFiles(backupPath);
   await expect(page.locator('[data-restore-preview]')).toBeVisible();
-  await expect(page.locator('[data-restore-preview]')).toContainText('1 documents');
+  // Preview is a New / Same / Conflict table per item type.
+  await expect(page.locator('[data-restore-preview] tr', { hasText: 'Documents' }).locator('td').first()).toHaveText('1');
   await page.locator('dialog [type=submit]').click();
   await expect(page.locator('dialog')).toHaveCount(0);
 

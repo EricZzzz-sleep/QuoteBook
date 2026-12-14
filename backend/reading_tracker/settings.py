@@ -38,6 +38,11 @@ def load_or_create_secret_key(data_dir: Path) -> str:
 
 def detect_local_timezone() -> str:
     candidates = []
+    # Set by the desktop app from the OS (Intl API), which is the only reliable
+    # source on Windows, where /etc/localtime does not exist.
+    app_tz = os.environ.get("QUOTEBOOK_TIME_ZONE", "").strip()
+    if app_tz:
+        candidates.append(app_tz)
     tz_env = os.environ.get("TZ", "").strip()
     if tz_env:
         candidates.append(tz_env.lstrip(":"))
@@ -67,6 +72,9 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
 
 QUOTEBOOK_MAX_UPLOAD_MB = max(int(os.environ.get("QUOTEBOOK_MAX_UPLOAD_MB", "300")), 1)
 QUOTEBOOK_MAX_UPLOAD_BYTES = QUOTEBOOK_MAX_UPLOAD_MB * 1024 * 1024
+# JSON bodies (backup restore in particular) may be up to 50 MB; Django's
+# 2.5 MB default would otherwise reject ordinary backups with a bare 400.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
 
 INSTALLED_APPS = [
     "django.contrib.admin",

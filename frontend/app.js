@@ -1,4 +1,4 @@
-import { openNotebookDatabase, readOcrCache, writeOcrCache, savePageText } from "./writing-store.js";
+import { openNotebookDatabase, readOcrCache, writeOcrCache, savePageText, searchPageText, SOURCE_COLORS } from "./writing-store.js";
 import { initializeWorkspace, refreshWorkspace, getCitationIndex, getBookCitationMap, getClustersCache } from "./workspace.js";
 import { openPdfDocument, renderPdfPage, renderAnchorOverlays, highlightMatchingTextInLayer } from "./pdf-view.js";
 import { debounce, escapeHtml, safeFileName, todayKey } from "./lib/util.js";
@@ -573,8 +573,13 @@ function getNotebookBackupJson(books) {
     currentPage: book.currentPage || 1,
     uploadedAt: book.uploadedAt || "",
     updatedAt: book.updatedAt || "",
+    color: book.color || "cover-teal",
+    // Bibliographic fields (roadmap 1.2) so APA/MLA survive a round trip.
+    ...Object.fromEntries(["year", "publisher", "place", "edition", "translator", "containerTitle", "url", "doi"]
+      .filter((key) => book[key]).map((key) => [key, book[key]])),
     notes: Array.isArray(book.notes) ? book.notes : [],
     readingActivity: Array.isArray(book.readingActivity) ? book.readingActivity : [],
+    readingDates: Array.isArray(book.readingDates) ? book.readingDates : [],
   }));
   return JSON.stringify({
     app: "QuoteBook",
@@ -634,7 +639,8 @@ function createCoverMarkup(book, size = "small") {
     `;
   }
 
-  return `<div class="${className} ${book.color || "cover-teal"}"><span>${cover}</span></div>`;
+  const color = SOURCE_COLORS.includes(book.color) ? book.color : "cover-teal";
+  return `<div class="${className} ${color}"><span>${cover}</span></div>`;
 }
 
 async function loadPdfJs() {
@@ -1101,7 +1107,7 @@ function createBookCard(book) {
         <div class="shelf-book-body">
           <span class="status-pill light">Reading</span>
           <h2>${title}</h2>
-          <p>Page ${book.currentPage} of ${book.totalPages}${author}</p>
+          <p>Page ${escapeHtml(book.currentPage)} of ${escapeHtml(book.totalPages)}${author}</p>
           <p class="book-momentum">Last opened ${escapeHtml(formatRelativeDate(getBookLastReadAt(book)))}</p>
           <div class="mini-track" aria-hidden="true"><span style="width: ${percent}%"></span></div>
           <div class="capture-summary">
@@ -1367,6 +1373,18 @@ async function renderReader() {
     backToDraft.href = `editor.html?id=${encodeURIComponent(draftId)}`;
     backToDraft.hidden = false;
   }
+  // Return to the page the reader was opened from (quote library, synthesis …),
+  // not always the shelf.
+  const readerBack = document.querySelector("[data-reader-back]");
+  const backLabels = { "index.html": "Writing desk", "notes.html": "Quote library", "synthesis.html": "Synthesis", "shelf.html": "Shelf", "quotes.html": "Quotes" };
+  try {
+    const from = document.referrer ? new URL(document.referrer) : null;
+    const leaf = from && from.origin === location.origin ? (from.pathname.split("/").pop() || "index.html") : "";
+    if (readerBack && backLabels[leaf]) {
+      readerBack.href = `${leaf}${from.search}`;
+      readerBack.textContent = `← Back to ${backLabels[leaf]}`;
+    }
+  } catch { /* keep the shelf default */ }
   const message = document.querySelector("#readerMessage");
   let book = null;
 
@@ -1488,6 +1506,10 @@ async function renderReader() {
   let lastPinchDistance = null;
   let currentSelectedQuote = "";
   let currentSelectedAnchor = null;
+  // The last anchor captured from the text layer. Clicking into the note form
+  // clears the live selection, so the form falls back to this when its quote
+  // still matches the selected text on the same page.
+  let lastCapturedAnchor = null;
   let activeSearchHighlight = "";
   let focusedQuoteId = "";
   let compareState = { open: false, pdf: null, book: null, page: 1 };
@@ -1686,6 +1708,17 @@ async function renderReader() {
     saveSelectedQuote.hidden = true;
   }
 
+  const captureNext = document.querySelector("[data-capture-next]");
+  const captureUse = document.querySelector("[data-capture-use]");
+  if (captureUse && draftId) {
+    captureUse.href = `editor.html?id=${encodeURIComponent(draftId)}`;
+    captureUse.textContent = "Insert in your draft →";
+  }
+  function showCaptureNext() {
+    if (captureNext) captureNext.hidden = false;
+  }
+  noteForm?.addEventListener("input", () => { if (captureNext) captureNext.hidden = true; });
+
   function setTextLayerStatus(value) {
     textLayerStatus.textContent = value;
   }
@@ -1724,7 +1757,17 @@ async function renderReader() {
     }
     const exact = normalizeCaptureText(selection.toString());
     currentSelectedAnchor = exact ? captureSelectionAnchor(range, exact) : null;
+    if (currentSelectedAnchor) lastCapturedAnchor = { anchor: currentSelectedAnchor, page: currentPage };
     return exact;
+  }
+
+  function anchorForQuote(quote) {
+    if (currentSelectedAnchor) return currentSelectedAnchor;
+    if (lastCapturedAnchor && lastCapturedAnchor.page === currentPage
+      && normalizeCaptureText(lastCapturedAnchor.anchor.textQuote?.exact || "") === normalizeCaptureText(quote)) {
+      return lastCapturedAnchor.anchor;
+    }
+    return null;
   }
 
   function refreshSelectionAction() {
@@ -1997,17 +2040,20 @@ async function renderReader() {
     const note = normalizeCaptureText(noteForm.elements.note.value);
     const tags = normalizeTags(noteForm.elements.tags?.value || "");
     const payload = { quote, note, tags, page: currentPage };
-    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const anchor = anchorForQuote(quote);
+    if (anchor) payload.anchor = anchor;
     const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
     currentSelectedAnchor = null;
+    lastCapturedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
+    if (saved) showCaptureNext();
     renderPageQuotes();
     renderPageHighlights();
     refreshKeywordSource();
@@ -2038,17 +2084,20 @@ async function renderReader() {
     if (!quote) return;
 
     const payload = { quote, note, tags, page: currentPage };
-    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const anchor = anchorForQuote(quote);
+    if (anchor) payload.anchor = anchor;
     const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
     currentSelectedAnchor = null;
+    lastCapturedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
+    if (saved) showCaptureNext();
     renderPageQuotes();
     renderPageHighlights();
     refreshKeywordSource();
@@ -2067,11 +2116,12 @@ async function renderReader() {
     }
     const needle = query.toLowerCase();
     const hits = [];
+    const pagesWithText = new Set();
     for (let p = 1; p <= pdf.numPages; p++) {
       const pageObj = await pdf.getPage(p);
       const tc = await pageObj.getTextContent();
       const pageStr = normalizeCaptureText(tc.items.map((it) => it.str || "").join(" "));
-      if (pageStr) savePageText(book.id, p, pageStr).catch(() => {});
+      if (pageStr) { pagesWithText.add(p); savePageText(book.id, p, pageStr).catch(() => {}); }
       const idx = pageStr.toLowerCase().indexOf(needle);
       if (idx !== -1) {
         const start = Math.max(0, idx - 30);
@@ -2079,6 +2129,11 @@ async function renderReader() {
         hits.push({ page: p, snippet: pageStr.slice(start, end) });
       }
     }
+    // Scanned pages have no text layer: fall back to OCR text cached on this device.
+    for (const hit of await searchPageText(query, book.id)) {
+      if (!pagesWithText.has(hit.page) && hit.page >= 1 && hit.page <= pdf.numPages) hits.push(hit);
+    }
+    hits.sort((a, b) => a.page - b.page);
     readerSearchResults.hidden = false;
     readerSearchResults.innerHTML = hits.length
       ? hits.map((h) => `<button class="reader-search-hit" type="button" data-jump-search-page="${h.page}"><strong>Page ${h.page}</strong><span>${escapeHtml(h.snippet)}</span></button>`).join("")

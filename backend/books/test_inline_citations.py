@@ -82,7 +82,7 @@ class InlineCitationApiTests(TestCase):
             # Invalid page
             {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "inlineCitation", "attrs": {"items": [self.make_item(page=0)]}}]}]},
             # Overly long quote text
-            {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "inlineCitation", "attrs": {"items": [self.make_item(quote="x" * 6000)]}}]}]},
+            {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "inlineCitation", "attrs": {"items": [self.make_item(quote="x" * 50_001)]}}]}]},
         ]
         for content in invalid_docs:
             resp = self.client.post(

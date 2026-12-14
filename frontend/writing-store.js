@@ -6,6 +6,31 @@ let databasePromise;
 
 export const SOURCE_COLORS = ['cover-teal', 'cover-gold', 'cover-coral', 'cover-plum', 'cover-slate'];
 
+const positiveInt = (value, fallback = 1) => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+// Backups are untrusted input: whitelist the fields that reach markup.
+function sanitizeRestoredBook(book) {
+  const totalPages = positiveInt(book.totalPages);
+  const coverImage = typeof book.coverImage === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(book.coverImage) ? book.coverImage : '';
+  return {
+    ...book,
+    id: String(book.id),
+    title: String(book.title).slice(0, 160),
+    author: typeof book.author === 'string' ? book.author.slice(0, 120) : '',
+    color: SOURCE_COLORS.includes(book.color) ? book.color : 'cover-teal',
+    cover: typeof book.cover === 'string' ? book.cover.slice(0, 12) : 'PDF',
+    coverImage,
+    totalPages,
+    currentPage: Math.min(positiveInt(book.currentPage), totalPages),
+    notes: Array.isArray(book.notes) ? book.notes.filter(n => n && typeof n === 'object' && typeof n.quote === 'string') : [],
+    hasPdf: false,
+    pdfUrl: '',
+    storageMode: 'browser',
+  };
+}
+
 export function openNotebookDatabase() {
   if (databasePromise) return databasePromise;
   databasePromise = new Promise((resolve, reject) => {
@@ -254,7 +279,21 @@ function collectCitedSources(content, books = [], sources = []) {
   return [...cited.values()].sort((a, b) => (a.author || a.title).localeCompare(b.author || b.title));
 }
 
-function formatReferenceEntry(src, style) {
+// Unique BibTeX keys: smith2010, smith2010a, smith2010b … (also used for APA-style disambiguation).
+function bibtexKeys(citedSources) {
+  const counts = new Map();
+  const base = citedSources.map(src => `${shortAuthor(src.author, src.title).toLowerCase().replace(/[^a-z0-9]/g, '') || 'source'}${src.year || 'nd'}`);
+  base.forEach(key => counts.set(key, (counts.get(key) || 0) + 1));
+  const seen = new Map();
+  return base.map(key => {
+    if (counts.get(key) === 1) return key;
+    const index = seen.get(key) || 0;
+    seen.set(key, index + 1);
+    return `${key}${String.fromCharCode(97 + (index % 26))}${index >= 26 ? Math.floor(index / 26) : ''}`;
+  });
+}
+
+function formatReferenceEntry(src, style, key = '') {
   const author = src.author || 'Unknown author';
   const year = src.year || 'n.d.';
   const pub = [src.place, src.publisher].filter(Boolean).join(': ');
@@ -268,7 +307,6 @@ function formatReferenceEntry(src, style) {
     return `- ${author}. ${year}. *${src.title}*.${pub ? ` ${pub}.` : ''}`;
   }
   if (style === 'bibtex') {
-    const key = `${shortAuthor(src.author, src.title).toLowerCase().replace(/[^a-z0-9]/g, '')}${src.year || 'nd'}`;
     const fields = [
       `  title = {${src.title}}`,
       src.author ? `  author = {${src.author}}` : '',
@@ -287,11 +325,13 @@ export function formatDocumentWithBibliography(document, books = [], sources = [
   const missingYearSources = citedSources.filter(s => !s.year).map(s => s.title);
 
   if (style === 'bibtex') {
-    const bib = citedSources.map(s => formatReferenceEntry(s, 'bibtex')).join('\n\n');
+    const keys = bibtexKeys(citedSources);
+    const bib = citedSources.map((s, i) => formatReferenceEntry(s, 'bibtex', keys[i])).join('\n\n');
     return { text: bib ? `${bib}\n` : '% No cited sources in this document.\n', missingYearSources, citedSources };
   }
 
-  const inlineFormatter = (items) => {
+  const inlineFormatter = (items) => escapeMarkdown(formatInline(items));
+  const formatInline = (items) => {
     if (style === 'apa' || style === 'chicago') {
       return `(${items.map(item => {
         const who = shortAuthor(item.author, item.sourceTitle);
@@ -308,7 +348,8 @@ export function formatDocumentWithBibliography(document, books = [], sources = [
   let md = documentMarkdown(document, { inlineFormatter });
   if (citedSources.length) {
     const heading = style === 'mla' ? 'Works Cited' : 'References';
-    md += `\n## ${heading}\n\n${citedSources.map(s => formatReferenceEntry(s, style)).join('\n')}\n`;
+    const safe = citedSources.map(src => Object.fromEntries(Object.entries(src).map(([k, v]) => [k, k === 'url' || k === 'doi' ? v : escapeMarkdown(v)])));
+    md += `\n## ${heading}\n\n${safe.map(s => formatReferenceEntry(s, style)).join('\n')}\n`;
   }
   return { text: md, missingYearSources, citedSources };
 }
@@ -350,7 +391,8 @@ export function documentMarkdown(document, options = {}) {
 export class WritingStore {
   constructor(apiBase) { this.apiBase = apiBase; this.mode = 'browser'; this.flushes = new Map(); }
   async request(path, options = {}) {
-    const response = await fetch(this.apiBase + path, { ...options, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000) });
+    const { timeout = 8000, ...fetchOptions } = options;
+    const response = await fetch(this.apiBase + path, { ...fetchOptions, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) });
     let data;
     try { data = await response.json(); } catch { throw new Error('The notebook server is unavailable.'); }
     if (!response.ok) { const error = new Error(data.error || 'The notebook could not be saved.'); error.status = response.status; throw error; }
@@ -504,6 +546,7 @@ export class WritingStore {
         const res = await this.request(`/api/backup/restore/${dryRun ? '?dry_run=1' : ''}`, {
           method: 'POST',
           body: JSON.stringify(payload),
+          timeout: 180000,
         });
         if (!dryRun) {
           await this.listDocuments();
@@ -514,20 +557,48 @@ export class WritingStore {
         return res.summary;
       } catch (error) {
         if (error.status && error.status >= 400 && error.status < 500) throw error;
+        // A timeout means the server may still be applying the restore; writing the
+        // same backup into the browser as well would create duplicate copies.
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+          throw new Error('The restore is taking longer than expected. Wait a minute, then reload before trying again.');
+        }
         // Fallback to browser restore only when backend is unreachable
       }
     }
     return this.restoreBackupBrowser(payload, dryRun);
+  }
+  async restoreBackupZip(file, dryRun = false) {
+    if (this.mode !== 'backend') throw new Error('Full ZIP backups (with PDFs) can be restored in the desktop app or when QuoteBook runs with its local server.');
+    const body = new FormData();
+    body.append('archive', file);
+    let response;
+    try {
+      response = await fetch(`${this.apiBase}/api/backup/restore-zip/${dryRun ? '?dry_run=1' : ''}`, { method: 'POST', body, signal: AbortSignal.timeout(15 * 60 * 1000) });
+    } catch (error) {
+      if (error.name === 'TimeoutError') throw new Error('The restore is taking longer than expected. Wait a minute, then reload before trying again.');
+      throw new Error('The notebook server is unavailable.');
+    }
+    let data;
+    try { data = await response.json(); } catch { throw new Error('The notebook server is unavailable.'); }
+    if (!response.ok) { const error = new Error(data.error || 'The backup could not be restored.'); error.status = response.status; throw error; }
+    if (!dryRun) {
+      await this.listDocuments();
+      await this.listManualQuotes();
+      await this.listSources();
+      await this.listClusters();
+    }
+    return data.summary;
   }
   async restoreBackupBrowser(payload, dryRun = false) {
     if (!payload || typeof payload !== 'object' || ![1, 2, 3].includes(payload.version)) {
       throw new Error('Unsupported backup format.');
     }
     const summary = {
-      added: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
-      unchanged: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
-      conflicts: { documents: 0 },
+      added: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0, synthesisClusters: 0 },
+      unchanged: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0, synthesisClusters: 0 },
+      conflicts: { captures: 0, manualQuotes: 0, documents: 0, synthesisClusters: 0 },
     };
+    const sameText = (a, b) => (a || '') === (b || '');
     const existingBooks = new Map((await transact('books', 'readonly', s => s.getAll())).map(b => [String(b.id), b]));
     const existingDocs = new Map((await transact('documents', 'readonly', s => s.getAll())).map(d => [String(d.id), d]));
     const existingQuotes = new Map((await transact('manualQuotes', 'readonly', s => s.getAll())).map(q => [String(q.id), q]));
@@ -543,29 +614,60 @@ export class WritingStore {
     }
     for (const book of payload.books || []) {
       if (!book?.id || !book?.title) continue;
-      if (existingBooks.has(String(book.id))) {
+      const prevBook = existingBooks.get(String(book.id));
+      if (prevBook) {
         summary.unchanged.books++;
+        // Merge captures into the existing book: new ids are added, same id with
+        // different text is kept as a second capture rather than dropped.
+        const prevNotes = Array.isArray(prevBook.notes) ? prevBook.notes : [];
+        const byId = new Map(prevNotes.map(n => [String(n.id), n]));
+        const additions = [];
+        for (const note of sanitizeRestoredBook(book).notes) {
+          const prev = byId.get(String(note.id));
+          const same = n => n.quote === note.quote && sameText(n.note, note.note) && Number(n.page) === Number(note.page);
+          if (prev && same(prev)) summary.unchanged.captures++;
+          else if (prev && prevNotes.some(same)) summary.unchanged.captures++;
+          else if (prev) { summary.conflicts.captures++; additions.push({ ...note, id: crypto.randomUUID() }); }
+          else { summary.added.captures++; additions.push(note); }
+        }
+        if (!dryRun && additions.length) await transact('books', 'readwrite', s => s.put({ ...prevBook, notes: [...prevNotes, ...additions] }));
       } else {
         summary.added.books++;
         summary.added.captures += Array.isArray(book.notes) ? book.notes.length : 0;
-        if (!dryRun) await transact('books', 'readwrite', s => s.put({ ...book, hasPdf: false, pdfUrl: '', storageMode: 'browser' }));
+        if (!dryRun) await transact('books', 'readwrite', s => s.put(sanitizeRestoredBook(book)));
       }
     }
     for (const mq of payload.manualQuotes || []) {
       if (!mq?.id || !mq?.quote) continue;
-      if (existingQuotes.has(String(mq.id))) summary.unchanged.manualQuotes++;
-      else {
+      const prevQuote = existingQuotes.get(String(mq.id));
+      const sameQuote = q => q.quote === mq.quote && sameText(q.note, mq.note) && sameText(q.sourceTitle, mq.sourceTitle) && sameText(q.author, mq.author);
+      if (prevQuote && sameQuote(prevQuote)) summary.unchanged.manualQuotes++;
+      else if (prevQuote && [...existingQuotes.values()].some(sameQuote)) summary.unchanged.manualQuotes++;
+      else if (prevQuote) {
+        summary.conflicts.manualQuotes++;
+        if (!dryRun) await transact('manualQuotes', 'readwrite', s => s.put({ ...mq, id: crypto.randomUUID(), storageMode: 'browser' }));
+      } else {
         summary.added.manualQuotes++;
         if (!dryRun) await transact('manualQuotes', 'readwrite', s => s.put({ ...mq, storageMode: 'browser' }));
       }
     }
-    for (const doc of payload.documents || []) {
+    // v1/v2 backups carry legacy assignment projects; convert them to documents
+    // exactly like migrateProjects() does for localStorage.
+    const docsToRestore = [...(payload.documents || [])];
+    const restoredQuotes = normalizeQuotes((payload.books || []).filter(b => b?.id).map(sanitizeRestoredBook), payload.manualQuotes || []);
+    for (const project of Array.isArray(payload.projects) ? payload.projects : []) {
+      if (!project?.id || !project?.name || docsToRestore.some(d => String(d?.id) === String(project.id))) continue;
+      docsToRestore.push({ id: String(project.id), title: String(project.name).slice(0, 160), content: projectContent(project, restoredQuotes) });
+    }
+    for (const doc of docsToRestore) {
       if (!doc?.id || !doc?.content) continue;
       const prev = existingDocs.get(String(doc.id));
       if (!prev) {
         summary.added.documents++;
         if (!dryRun) await transact('documents', 'readwrite', s => s.put({ ...doc, storageMode: 'browser', dirty: false }));
       } else if (prev.title === doc.title && JSON.stringify(prev.content) === JSON.stringify(doc.content)) {
+        summary.unchanged.documents++;
+      } else if ([...existingDocs.values()].some(d => d.title === `${doc.title || 'Untitled document'} (restored copy)` && JSON.stringify(d.content) === JSON.stringify(doc.content))) {
         summary.unchanged.documents++;
       } else {
         summary.conflicts.documents++;
@@ -579,7 +681,10 @@ export class WritingStore {
     for (const cluster of payload.synthesisClusters || []) {
       if (!cluster?.id || !cluster?.title || !Array.isArray(cluster.items)) continue;
       if (!existingClusters.has(String(cluster.id))) {
+        summary.added.synthesisClusters++;
         if (!dryRun) await transact('synthesisClusters', 'readwrite', s => s.put({ ...cluster, storageMode: 'browser', dirty: false }));
+      } else {
+        summary.unchanged.synthesisClusters++;
       }
     }
     return summary;
@@ -592,18 +697,22 @@ export class WritingStore {
     for (const project of projects.filter(p => p?.id && p?.name)) {
       const marker = `project:${project.id}`;
       if (await transact('writingMeta', 'readonly', s => s.get(marker))) continue;
-      const content = (Array.isArray(project.quoteRefs) ? project.quoteRefs : []).map(value => {
-        const ref = value || {};
-        const key = `pdf:${ref.bookId}:${ref.quoteId}`;
-        const quote = quoteMap.get(key);
-        return { type: 'sourcedQuote', attrs: quote ? sourceSnapshot(quote) : { key, kind: 'pdf', bookId: String(ref.bookId || ''), quoteId: String(ref.quoteId || ''), quote: '[Source no longer available]', sourceTitle: 'Missing source', author: '', page: null, note: '', missing: true } };
-      });
-      content.push({ type: 'paragraph' });
       // Document creation is idempotent even if a tab closes before its marker is written.
-      await this.createDocument(project.name, { type: 'doc', content }, project.id);
+      await this.createDocument(project.name, projectContent(project, quotes, quoteMap), project.id);
       await transact('writingMeta', 'readwrite', s => s.put({ id: marker, documentId: project.id }));
     }
   }
+}
+
+function projectContent(project, quotes, quoteMap = new Map(quotes.map(q => [quoteKey(q), q]))) {
+  const content = (Array.isArray(project.quoteRefs) ? project.quoteRefs : []).map(value => {
+    const ref = value || {};
+    const key = `pdf:${ref.bookId}:${ref.quoteId}`;
+    const quote = quoteMap.get(key);
+    return { type: 'sourcedQuote', attrs: quote ? sourceSnapshot(quote) : { key, kind: 'pdf', bookId: String(ref.bookId || ''), quoteId: String(ref.quoteId || ''), quote: '[Source no longer available]', sourceTitle: 'Missing source', author: '', page: null, note: '', missing: true } };
+  });
+  content.push({ type: 'paragraph' });
+  return { type: 'doc', content };
 }
 
 export function quoteMatches(quote, query, source, tag) {

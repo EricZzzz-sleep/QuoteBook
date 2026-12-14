@@ -51,7 +51,7 @@
           <a class="primary-action link-action" data-back-to-draft hidden>← Back to draft</a>
           <button class="ghost-action" type="button" data-toggle-compare aria-pressed="false">Compare</button>
           <a class="ghost-action link-action" id="readerQuotesLink" href="notes.html">Quotes</a>
-          <a class="ghost-action link-action" href="shelf.html">Back to shelf</a>
+          <a class="ghost-action link-action" href="shelf.html" data-reader-back>Back to shelf</a>
         </div>
       </header>
 
@@ -147,6 +147,13 @@
               <div role="group" class="keyword-suggestions" data-keyword-suggestions aria-label="Recent keywords"></div>
             </div>
             <button class="primary-action" type="submit">Save quote</button>
+            <div class="capture-next" data-capture-next role="status" hidden>
+              <p><span aria-hidden="true">✓</span> Saved to your quote library.</p>
+              <div class="capture-next-actions">
+                <a class="ghost-action link-action" data-capture-use href="index.html">Use in a draft →</a>
+                <a class="text-button" href="synthesis.html">Compare in Synthesis</a>
+              </div>
+            </div>
           </form>
 
           <div class="capture-card page-quotes-card" data-page-quotes-panel hidden>

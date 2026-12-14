@@ -118,7 +118,7 @@ export function renderAnchorOverlays(highlightLayer, items, width, height, onHig
     for (const rect of rects) {
       const div = document.createElement("button");
       div.type = "button";
-      div.className = `pdf-anchor-highlight ${item.color || "cover-teal"}`;
+      div.className = `pdf-anchor-highlight ${/^cover-[a-z]+$/.test(item.color || "") ? item.color : "cover-teal"}`;
       div.dataset.anchorQuoteId = item.quoteId || "";
       div.setAttribute("aria-label", `Highlight: ${(item.quote || "").slice(0, 80)}`);
       div.style.left = `${rect.x * width}px`;

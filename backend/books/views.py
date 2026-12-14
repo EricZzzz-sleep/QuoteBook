@@ -103,7 +103,9 @@ def parse_book_id(book_id):
 def sanitize_pdf_filename(raw_name: str) -> str:
     leaf = re.split(r"[/\\]", str(raw_name or ""))[-1]
     leaf = leaf.replace("..", "")
-    cleaned = re.sub(r"[^A-Za-z0-9._ -]+", "_", leaf).strip(" .")
+    # Keep letters/digits of any script (e.g. 红楼梦.pdf); drop control chars and
+    # anything that could act as a path or shell metacharacter.
+    cleaned = re.sub(r"[^\w.\- ]+", "_", leaf, flags=re.UNICODE).strip(" .")
     if not cleaned:
         cleaned = "document.pdf"
     if not cleaned.lower().endswith(".pdf"):
@@ -172,6 +174,12 @@ def safe_remove_media_file(file_path: str | None) -> None:
             candidate.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+# Longest passage a quote may hold. Snapshots in drafts, inline citations and
+# synthesis cards accept the same length, so any saved quote can be cited.
+MAX_QUOTE_CHARS = 50_000
+QUOTE_TOO_LONG = f"Quotes and notes can be up to {MAX_QUOTE_CHARS:,} characters."
 
 
 def clean_text(value, max_length=None):
@@ -594,6 +602,8 @@ def book_captures(request, book_id):
             capture["anchor"] = anchor_val
         else:
             capture[key] = clean_text(data.get(key, ""))
+    if any(len(capture.get(field) or "") > MAX_QUOTE_CHARS for field in ("quote", "note")):
+        return json_response({"error": QUOTE_TOO_LONG}, status=400)
     required_field = CAPTURE_REQUIRED_FIELDS[capture_type]
     if not capture.get(required_field):
         return json_response({"error": f"{required_field} is required."}, status=400)
@@ -705,6 +715,8 @@ def book_capture_detail(request, book_id, capture_id):
                 changes[field] = clean_text(data[field])
         if "quote" in changes and not changes["quote"]:
             return json_response({"error": "quote is required."}, status=400)
+        if any(len(value) > MAX_QUOTE_CHARS for value in changes.values()):
+            return json_response({"error": QUOTE_TOO_LONG}, status=400)
         if "page" in data:
             if type(data["page"]) is not int or data["page"] < 1:
                 return json_response({"error": "page must be a positive integer."}, status=400)

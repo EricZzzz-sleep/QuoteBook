@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 
 ROOT = Path(SPECPATH).parent
 
@@ -14,6 +16,7 @@ a = Analysis(
     datas=[
         (str(ROOT / "backend" / "books" / "migrations"), "backend/books/migrations"),
         (str(ROOT / "frontend"), "frontend"),
+        *collect_data_files("tzdata"),
     ],
     hiddenimports=[
         "books",
@@ -38,6 +41,7 @@ a = Analysis(
         "books.writing_views",
         "waitress",
         "waitress.server",
+        "tzdata",
         "waitress.task",
         "waitress.channel",
         "waitress.adjustments",

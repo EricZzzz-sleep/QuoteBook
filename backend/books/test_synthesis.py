@@ -109,3 +109,30 @@ class SynthesisClusterApiTests(TestCase):
         )
         self.assertEqual(r_rel.status_code, 400)
         self.assertEqual(ManualQuote.objects.count(), 7)
+
+    def test_long_quotes_can_be_cited_and_carded_but_have_an_upper_bound(self):
+        long_text = "A long passage. " * 500  # ~8,000 characters, above the old 5,000 snapshot cap
+        q1 = self.make_manual_quote(long_text.strip(), "Long Book", "Author One")
+        q2 = self.make_manual_quote("Short reply.", "Short Book", "Author Two")
+        card = self.client.post(
+            "/api/clusters/",
+            {"title": "Long", "items": [self.make_item(q1), self.make_item(q2, "contrasts")]},
+            content_type="application/json",
+        )
+        self.assertEqual(card.status_code, 201, card.content)
+
+        doc = self.client.post(
+            "/api/documents/",
+            {"title": "Cites a long quote", "schemaVersion": 2, "content": {"type": "doc", "content": [{"type": "paragraph", "content": [
+                {"type": "text", "text": "As argued "},
+                {"type": "inlineCitation", "attrs": {"items": [{k: v for k, v in self.make_item(q1)["snapshot"].items() if k != "missing"}]}},
+            ]}]}},
+            content_type="application/json",
+        )
+        self.assertEqual(doc.status_code, 201, doc.content)
+
+        too_long = self.client.post(
+            "/api/manual-quotes/", {"quote": "x" * 50_001, "sourceTitle": "Huge"}, content_type="application/json"
+        )
+        self.assertEqual(too_long.status_code, 400)
+        self.assertIn("50,000", too_long.json()["error"])
