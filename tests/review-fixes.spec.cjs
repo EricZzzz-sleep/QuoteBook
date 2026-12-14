@@ -85,3 +85,36 @@ test('synthesis page fits every width and passes axe', async ({ page }) => {
   }
   expect(await axeViolations(page)).toEqual([]);
 });
+
+test('a full ZIP backup brings books, quotes and their PDFs back after a total loss', async ({ page, request }) => {
+  const upload = await request.post('/api/books/', { multipart: { title: 'Zip Restore Book', author: 'A. Author', totalPages: '2', pdf: { name: 'zip-restore.pdf', mimeType: 'application/pdf', buffer: pdfBuffer() } } });
+  expect(upload.status()).toBe(201);
+  const bookId = (await upload.json()).book.id;
+  await request.post(`/api/books/${bookId}/captures/`, { data: { type: 'notes', quote: 'A passage that must survive.', page: 1 } });
+  const zip = await (await request.get('/api/backup/full.zip')).body();
+  await clearBackend(request);
+
+  await gotoReady(page, '/');
+  await page.locator('[data-restore-writing]').click();
+  await expect(page.getByRole('link', { name: 'Download full backup (.zip)' })).toBeVisible();
+  await page.locator('input[name=backupFile]').setInputFiles({ name: 'quotebook-full-backup.zip', mimeType: 'application/zip', buffer: zip });
+  const pdfRow = page.locator('[data-restore-preview] tr', { hasText: 'PDF files' });
+  await expect(pdfRow.locator('td').first()).toHaveText('1');
+  await page.getByRole('button', { name: 'Restore notebook' }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+  const book = (await (await request.get(`/api/books/${bookId}/`)).json()).book;
+  expect(book.hasPdf).toBe(true);
+  expect(book.notes.map(n => n.quote)).toContain('A passage that must survive.');
+  const pdf = await (await request.get(book.pdfUrl)).body();
+  expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+});
+
+test('browser-only mode hides ZIP restore and explains why', async ({ page }) => {
+  await page.route('**/api/**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"offline"}' }));
+  await gotoReady(page, '/');
+  await page.locator('[data-restore-writing]').click();
+  await expect(page.getByRole('link', { name: /full backup/ })).toHaveCount(0);
+  await page.locator('input[name=backupFile]').setInputFiles({ name: 'b.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await expect(page.locator('dialog .form-error')).toContainText('local server');
+});

@@ -625,17 +625,20 @@ function renderSynthesisPage() {
 }
 
 function openRestoreDialog() {
+  const canRestoreZip = store.mode === 'backend';
   const dialog = document.createElement('dialog');
   dialog.className = 'writing-dialog';
   dialog.setAttribute('aria-labelledby', 'restore-dialog-title');
   dialog.innerHTML = `<form class="restore-form">
     <div class="section-header"><div><p class="eyebrow">Notebook backup</p><h2 id="restore-dialog-title">Restore backup</h2></div><button class="dialog-close" type="button" aria-label="Close restore dialog" data-cancel>×</button></div>
-    <p class="dialog-help">Choose a QuoteBook backup file (.json). Existing documents with different content are never overwritten—both versions are kept.</p>
-    <label class="field-label"><span>Backup JSON file</span><input class="field-input" type="file" name="backupFile" accept="application/json,.json" required></label>
-    <div class="restore-preview" data-restore-preview hidden></div>
+    <p class="dialog-help">${canRestoreZip
+      ? 'Choose a QuoteBook backup: the notebook file (.json), or a full backup (.zip) that also brings back your PDFs.'
+      : 'Choose a QuoteBook backup file (.json).'} Nothing on this device is overwritten: if an item differs, both versions are kept.</p>
+    <label class="field-label"><span>Backup file</span><input class="field-input" type="file" name="backupFile" accept="${canRestoreZip ? 'application/json,.json,application/zip,.zip' : 'application/json,.json'}" required></label>
+    <div class="restore-preview" data-restore-preview hidden aria-live="polite"></div>
     <p class="form-error" role="alert" hidden></p>
     <div class="modal-actions">
-      <a class="ghost-action link-action" href="api/backup/full.zip" download="quotebook-full-backup.zip">Download full ZIP</a>
+      ${canRestoreZip ? '<a class="ghost-action link-action" href="api/backup/full.zip" download="quotebook-full-backup.zip">Download full backup (.zip)</a>' : ''}
       <button class="ghost-action" type="button" data-cancel>Cancel</button>
       <button class="primary-action" type="submit" disabled>Restore notebook</button>
     </div>
@@ -645,43 +648,58 @@ function openRestoreDialog() {
   const previewSlot = dialog.querySelector('[data-restore-preview]');
   const errorSlot = dialog.querySelector('.form-error');
   const submitBtn = dialog.querySelector('[type=submit]');
-  let parsedPayload = null;
+  let pending = null; // { kind: 'json', payload } | { kind: 'zip', file }
 
   dialog.querySelectorAll('[data-cancel]').forEach(btn => { btn.onclick = () => dialog.close(); });
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+  const isZip = file => /\.zip$/i.test(file.name) || file.type === 'application/zip' || file.type === 'application/x-zip-compressed';
+  const runRestore = (dryRun) => pending.kind === 'zip'
+    ? store.restoreBackupZip(pending.file, dryRun)
+    : store.restoreBackup(pending.payload, dryRun);
 
   fileInput.onchange = async () => {
     errorSlot.hidden = true;
     previewSlot.hidden = true;
     submitBtn.disabled = true;
-    parsedPayload = null;
+    pending = null;
     const file = fileInput.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
-      parsedPayload = JSON.parse(text);
-      const summary = await store.restoreBackup(parsedPayload, true);
+      if (isZip(file)) {
+        if (!canRestoreZip) throw new Error('Full ZIP backups can only be restored when QuoteBook runs with its local server (desktop app or make run).');
+        pending = { kind: 'zip', file };
+      } else {
+        pending = { kind: 'json', payload: JSON.parse(await file.text()) };
+      }
+      previewSlot.textContent = 'Checking backup…';
+      previewSlot.hidden = false;
+      const summary = await runRestore(true);
       const added = summary.added || {};
       const same = summary.unchanged || {};
       const sum = group => Object.values(group || {}).reduce((total, n) => total + (Number(n) || 0), 0);
       const conflicts = sum(summary.conflicts);
       const row = (label, key) => `<tr><th scope="row">${label}</th><td>${added[key] || 0}</td><td>${same[key] || 0}</td><td>${summary.conflicts?.[key] || 0}</td></tr>`;
-      previewSlot.innerHTML = `<table class="restore-table"><caption class="sr-only">What this backup adds</caption><thead><tr><th scope="col">Item</th><th scope="col">New</th><th scope="col">Same</th><th scope="col">Conflict</th></tr></thead><tbody>${row('Documents', 'documents')}${row('Books', 'books')}${row('PDF quotes', 'captures')}${row('Manual quotes', 'manualQuotes')}${row('Synthesis cards', 'synthesisClusters')}</tbody></table>${conflicts ? `<p><strong>${conflicts} conflict${conflicts === 1 ? '' : 's'}</strong> will be kept as “restored copy” items; nothing on this device is overwritten.</p>` : `<p>Nothing on this device will be overwritten.</p>`}`;
-      previewSlot.hidden = false;
+      const pdfs = summary.pdfs;
+      const pdfRow = pdfs ? `<tr><th scope="row">PDF files</th><td>${pdfs.attached || 0}</td><td>${pdfs.alreadyPresent || 0}</td><td>${pdfs.invalid ? `${pdfs.invalid} unreadable` : 0}</td></tr>` : '';
+      previewSlot.innerHTML = `<table class="restore-table"><caption class="sr-only">What this backup adds</caption><thead><tr><th scope="col">Item</th><th scope="col">New</th><th scope="col">Same</th><th scope="col">Conflict</th></tr></thead><tbody>${row('Documents', 'documents')}${row('Books', 'books')}${row('PDF quotes', 'captures')}${pdfRow}${row('Manual quotes', 'manualQuotes')}${row('Synthesis cards', 'synthesisClusters')}</tbody></table>${conflicts ? `<p><strong>${conflicts} conflict${conflicts === 1 ? '' : 's'}</strong> will be kept as “restored copy” items; nothing on this device is overwritten.</p>` : `<p>Nothing on this device will be overwritten.</p>`}`;
       submitBtn.disabled = false;
     } catch (error) {
-      errorSlot.textContent = error.message || 'Invalid backup file.';
+      previewSlot.hidden = true;
+      pending = null;
+      errorSlot.textContent = error instanceof SyntaxError ? 'This file is not a valid QuoteBook backup.' : (error.message || 'Invalid backup file.');
       errorSlot.hidden = false;
     }
   };
 
   dialog.querySelector('form').onsubmit = async event => {
     event.preventDefault();
-    if (!parsedPayload) return;
+    if (!pending) return;
     submitBtn.disabled = true;
+    submitBtn.textContent = 'Restoring…';
     errorSlot.hidden = true;
     try {
-      await store.restoreBackup(parsedPayload, false);
+      await runRestore(false);
       await bridge.refreshCurrentPage();
       bridge.showStatus('Backup restored.');
       dialog.close();
@@ -689,6 +707,7 @@ function openRestoreDialog() {
       errorSlot.textContent = error.message || 'Restore failed.';
       errorSlot.hidden = false;
       submitBtn.disabled = false;
+      submitBtn.textContent = 'Restore notebook';
     }
   };
 

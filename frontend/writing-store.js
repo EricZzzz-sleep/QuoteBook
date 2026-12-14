@@ -391,7 +391,8 @@ export function documentMarkdown(document, options = {}) {
 export class WritingStore {
   constructor(apiBase) { this.apiBase = apiBase; this.mode = 'browser'; this.flushes = new Map(); }
   async request(path, options = {}) {
-    const response = await fetch(this.apiBase + path, { ...options, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000) });
+    const { timeout = 8000, ...fetchOptions } = options;
+    const response = await fetch(this.apiBase + path, { ...fetchOptions, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) });
     let data;
     try { data = await response.json(); } catch { throw new Error('The notebook server is unavailable.'); }
     if (!response.ok) { const error = new Error(data.error || 'The notebook could not be saved.'); error.status = response.status; throw error; }
@@ -545,6 +546,7 @@ export class WritingStore {
         const res = await this.request(`/api/backup/restore/${dryRun ? '?dry_run=1' : ''}`, {
           method: 'POST',
           body: JSON.stringify(payload),
+          timeout: 180000,
         });
         if (!dryRun) {
           await this.listDocuments();
@@ -555,10 +557,37 @@ export class WritingStore {
         return res.summary;
       } catch (error) {
         if (error.status && error.status >= 400 && error.status < 500) throw error;
+        // A timeout means the server may still be applying the restore; writing the
+        // same backup into the browser as well would create duplicate copies.
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+          throw new Error('The restore is taking longer than expected. Wait a minute, then reload before trying again.');
+        }
         // Fallback to browser restore only when backend is unreachable
       }
     }
     return this.restoreBackupBrowser(payload, dryRun);
+  }
+  async restoreBackupZip(file, dryRun = false) {
+    if (this.mode !== 'backend') throw new Error('Full ZIP backups (with PDFs) can be restored in the desktop app or when QuoteBook runs with its local server.');
+    const body = new FormData();
+    body.append('archive', file);
+    let response;
+    try {
+      response = await fetch(`${this.apiBase}/api/backup/restore-zip/${dryRun ? '?dry_run=1' : ''}`, { method: 'POST', body, signal: AbortSignal.timeout(15 * 60 * 1000) });
+    } catch (error) {
+      if (error.name === 'TimeoutError') throw new Error('The restore is taking longer than expected. Wait a minute, then reload before trying again.');
+      throw new Error('The notebook server is unavailable.');
+    }
+    let data;
+    try { data = await response.json(); } catch { throw new Error('The notebook server is unavailable.'); }
+    if (!response.ok) { const error = new Error(data.error || 'The backup could not be restored.'); error.status = response.status; throw error; }
+    if (!dryRun) {
+      await this.listDocuments();
+      await this.listManualQuotes();
+      await this.listSources();
+      await this.listClusters();
+    }
+    return data.summary;
   }
   async restoreBackupBrowser(payload, dryRun = false) {
     if (!payload || typeof payload !== 'object' || ![1, 2, 3].includes(payload.version)) {
