@@ -517,8 +517,11 @@ function createKeywordTagList(tags, options = {}) {
   return `<div class="tag-list">${items.join("")}</div>`;
 }
 
-function setKeywordInputTags(input, tags) {
-  input.value = normalizeTags(tags).join(", ");
+function setKeywordInputTags(input, tags, { readyForNext = false } = {}) {
+  const normalized = normalizeTags(tags);
+  // After Enter or a comma, leave a separator so the next word starts a new keyword
+  // instead of being glued onto the last one.
+  input.value = normalized.join(", ") + (readyForNext && normalized.length ? ", " : "");
 }
 
 function addKeywordToInput(input, keyword) {
@@ -1972,7 +1975,7 @@ async function renderReader() {
   keywordInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== ",") return;
     event.preventDefault();
-    setKeywordInputTags(keywordInput, keywordInput.value);
+    setKeywordInputTags(keywordInput, keywordInput.value, { readyForNext: true });
     refreshKeywordTools();
   });
   keywordChips?.addEventListener("click", (event) => {
