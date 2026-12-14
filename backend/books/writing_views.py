@@ -7,7 +7,7 @@ from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 
 from .citations import content_has_inline_citation
-from .models import ManualQuote, SOURCE_COLORS, Source, WritingDocument
+from .models import Book, ManualQuote, SOURCE_COLORS, Source, WritingDocument
 from .views import BIBLIO_FIELDS, MAX_QUOTE_CHARS, QUOTE_TOO_LONG, clean_text, json_body_or_error, json_response, options_response
 
 
@@ -26,6 +26,16 @@ INLINE_ITEM_LIMITS = {
     "year": 16,
 }
 
+
+
+def next_source_color() -> str:
+    """Least-used colour across books and sources, so a new source stands apart in
+    the matrix, highlights and citation pills instead of repeating the first book's colour."""
+    from collections import Counter
+
+    used = Counter(Book.objects.values_list("color", flat=True))
+    used.update(Source.objects.values_list("color", flat=True))
+    return min(SOURCE_COLORS, key=lambda color: (used[color], SOURCE_COLORS.index(color)))
 
 def valid_inline_citation_item(item):
     if not isinstance(item, dict):
@@ -165,7 +175,7 @@ def resolve_or_create_source(source_title: str, author: str = "", extra_biblio: 
             if changed:
                 existing.save(update_fields=[*changed, "updated_at"])
         return existing
-    color = SOURCE_COLORS[Source.objects.count() % len(SOURCE_COLORS)]
+    color = next_source_color()
     return Source.objects.create(title=title, author=author_clean, color=color, **(extra_biblio or {}))
 
 
@@ -356,7 +366,7 @@ def sources_collection(request):
     author = clean_text(data.get("author"), 120)
     color = clean_text(data.get("color"), 40)
     if color not in SOURCE_COLORS:
-        color = SOURCE_COLORS[Source.objects.count() % len(SOURCE_COLORS)]
+        color = next_source_color()
     extra = {model_field: clean_text(data.get(json_key), limit) for json_key, model_field, limit in BIBLIO_FIELDS if json_key in data}
     source, created = Source.objects.get_or_create(title=title, author=author, defaults={"color": color, **extra})
     if not created and extra:
