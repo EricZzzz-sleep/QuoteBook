@@ -1,4 +1,4 @@
-import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap, searchPageText } from './writing-store.js';
+import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap, searchPageText, excerpt } from './writing-store.js';
 import { openPdfDocument, renderPdfPage } from './pdf-view.js';
 import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
@@ -89,7 +89,7 @@ async function renderDesk() {
       <article class="document-row">
         <a class="document-open" href="editor.html?id=${encodeURIComponent(doc.id)}">
           <span class="document-mark" aria-hidden="true">¶</span>
-          <div><h2>${html(doc.title)}</h2><p>${html(documentText(doc.content).slice(0, 140) || 'A blank page, ready for your thoughts.')}</p>
+          <div><h2>${html(doc.title)}</h2><p>${html(excerpt(documentText(doc.content), 140) || 'A blank page, ready for your thoughts.')}</p>
           <span class="document-meta">Edited ${html(humanDate(doc.updatedAt))}${doc.dirty ? ' · Saved on this device; server sync pending' : ''}</span></div>
           <span class="document-arrow" aria-hidden="true">↗</span>
         </a>
@@ -341,7 +341,7 @@ function openSynthesisCardDialog(existing = null, preselectedKeys = []) {
         <label class="synthesis-picker-check">
           <input type="checkbox" data-pick-key="${html(k)}" ${sel ? 'checked' : ''}>
           <span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>
-          <span><strong>${html(citation(q))}</strong> — ${html((q.quote || '').slice(0, 110))}</span>
+          <span><strong>${html(citation(q))}</strong> — ${html(excerpt(q.quote, 110))}</span>
         </label>
         <select class="field-input relation-select" data-pick-rel="${html(k)}" aria-label="Relationship for ${html(q.sourceTitle || 'passage')}" ${sel ? '' : 'disabled'}>
           <option value="supports" ${rel === 'supports' ? 'selected' : ''}>Supports</option>
@@ -508,7 +508,7 @@ function renderSynthesisPage() {
             return `<td class="matrix-cell"><details open><summary>${cellQuotes.length} ${cellQuotes.length === 1 ? 'passage' : 'passages'}</summary><div class="matrix-cell-quotes">${cellQuotes.map(q => {
               const k = quoteKey(q);
               const checked = synthesisState.selectedQuoteKeys.has(k) ? 'checked' : '';
-              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html((q.quote || '').slice(0, 120))}${q.page ? ` <small>p. ${q.page}</small>` : ''}</span></label>`;
+              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html(excerpt(q.quote, 120))}${q.page ? ` <small>p. ${q.page}</small>` : ''}</span></label>`;
             }).join('')}</div></details></td>`;
           }).join('')}
         </tr>`).join('')}
@@ -528,7 +528,7 @@ function renderSynthesisPage() {
             ${cellQuotes.map(q => {
               const k = quoteKey(q);
               const checked = synthesisState.selectedQuoteKeys.has(k) ? 'checked' : '';
-              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html((q.quote || '').slice(0, 140))}</span></label>`;
+              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html(excerpt(q.quote, 140))}</span></label>`;
             }).join('')}
           </div>`;
         }).join('')}
@@ -830,7 +830,7 @@ function openCommandPalette() {
         const href = quote.kind === 'pdf'
           ? `reader.html?id=${encodeURIComponent(quote.bookId)}&page=${encodeURIComponent(quote.page || 1)}&mode=quotes`
           : 'notes.html';
-        items.push({ kind: 'Quote', title: (quote.quote || '').slice(0, 90), meta: citation(quote), href });
+        items.push({ kind: 'Quote', title: excerpt(quote.quote, 90), meta: citation(quote), href });
       }
     }
     if (q.length >= 2) {

@@ -10,6 +10,7 @@ import {
   sourceOptions,
   formatInlinePillLabel,
   formatDocumentWithBibliography,
+  excerpt,
 } from './writing-store.js';
 
 export async function mountEditor(context) {
@@ -165,6 +166,7 @@ export async function mountEditor(context) {
     if (!peekPanel) return;
     peekPanel.hidden = true;
     peekState = null;
+    $('[data-source-pane]')?.classList.remove('is-peeking');
     restoreSelection();
     editor?.commands.focus();
   }
@@ -214,6 +216,8 @@ export async function mountEditor(context) {
       drawerTrigger?.click();
     }
     peekPanel.hidden = false;
+    // The peek takes over the whole "At hand" pane; closing it brings the list back.
+    $('[data-source-pane]')?.classList.add('is-peeking');
     peekTitle.textContent = item.sourceTitle || 'Source';
     peekMeta.textContent = citation(item);
 
@@ -282,7 +286,7 @@ export async function mountEditor(context) {
           <span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>
           <div class="citation-picker-body">
             <strong>${html(citation(q))}</strong>
-            <span>${html((q.quote || '').slice(0, 140))}</span>
+            <span>${html(excerpt(q.quote, 140))}</span>
           </div>
         </label>`;
       }).join('') : '<p class="empty-state">No quotes found. Add a quote in your library first.</p>';
