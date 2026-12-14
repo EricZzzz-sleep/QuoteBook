@@ -277,8 +277,14 @@ test('source filters, remembered insertion position, undo and redo work together
   // following Home key and left the caret at the end ~50% of runs.
   await body.click();
   await page.keyboard.type('Before. After.');
-  await page.keyboard.press('Home');
-  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight');
+  // ProseMirror reads typed text back from the DOM asynchronously; moving the
+  // caret before it has done so lets it put the caret back at the end.
+  await expect(body.locator('p').first()).toHaveText('Before. After.');
+  await expect(async () => {
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight');
+    expect(await page.evaluate(() => getSelection().anchorOffset)).toBe(7);
+  }).toPass({ timeout: 5000 });
   await page.locator('[data-source-filter]').selectOption(`pdf:${books[0].id}`);
   await page.locator('[data-source-tag]').selectOption('attention');
   await expect(page.locator('[data-insert-quote]')).toHaveCount(1);
