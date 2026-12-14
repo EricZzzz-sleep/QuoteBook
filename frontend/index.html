@@ -8,9 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/app-icon-192.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/vendor/fonts/fonts.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="dashboard">
@@ -39,7 +37,7 @@
     <main id="main-content" class="page writing-desk">
       <header class="topbar">
         <div><p class="eyebrow">Your workspace <span class="eyebrow-divider">/</span> <time data-desk-date></time></p><h1>The writing desk.</h1><p class="page-subtitle">Your words, in conversation with others.</p></div>
-        <div class="topbar-actions"><button class="ghost-action" data-install-app hidden>Install app</button><button class="ghost-action" data-backup-writing>Back up notebook</button><button class="primary-action" data-new-document>+ New document</button></div>
+        <div class="topbar-actions"><button class="ghost-action" data-install-app hidden>Install app</button><button class="ghost-action" data-restore-writing>Restore backup</button><button class="ghost-action" data-backup-writing>Back up notebook</button><button class="primary-action" data-new-document>+ New document</button></div>
       </header>
       <section class="desk-introduction" aria-label="Writing notebook"><div><span class="note-type">Make room for a thought</span><h2>A note. A passage.<br>A connection worth following.</h2><p>Start writing, then bring in quotes from any of your texts.<br>Each passage keeps a little thread back to its source.</p></div><div class="desk-paper-mark" aria-hidden="true"><span>YOUR COMMONPLACE BOOK</span><strong>Words meet.<br><em>Ideas follow.</em></strong><i></i></div></section>
       <section aria-label="Your documents" class="document-section">

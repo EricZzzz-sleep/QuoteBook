@@ -10,6 +10,7 @@
   --coral: #a9604e;
   --gold: #b68a3e;
   --plum: #665a72;
+  --slate: #4f6478;
   --shadow: 0 12px 34px rgba(32, 36, 42, 0.08);
   --shadow-soft: 0 4px 14px rgba(32, 36, 42, 0.06);
 }
@@ -2561,4 +2562,74 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   .sourced-quote-actions { gap: 4px 12px; }
   .editor-footnote { padding-inline: 18px; font-size: 10px; }
   .source-pane.is-open { padding: 22px; }
+}
+
+/* Phase 1: Source color palette, bibliographic details, and backup restore dialog */
+.cover-slate {
+  background: linear-gradient(155deg, #4f6478, #384958);
+  color: #f6f8fa;
+}
+
+.color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.color-swatches legend {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.swatch-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.swatch-dot {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.swatch-dot.cover-teal { background: var(--teal); }
+.swatch-dot.cover-gold { background: var(--gold); }
+.swatch-dot.cover-coral { background: var(--coral); }
+.swatch-dot.cover-plum { background: var(--plum); }
+.swatch-dot.cover-slate { background: var(--slate); }
+
+.biblio-details {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.biblio-details summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--teal);
+}
+
+.biblio-details[open] summary {
+  margin-bottom: 10px;
+}
+
+.restore-preview {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 0.9rem;
 }

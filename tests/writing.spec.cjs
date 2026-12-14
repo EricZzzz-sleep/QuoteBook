@@ -72,11 +72,8 @@ test('write formatted prose with two PDFs and a manual quote, export, and return
   await body.locator('.sourced-quote').first().getByRole('button', { name: 'Open source' }).click();
   await page.waitForURL('**/reader.html?*');
   await page.waitForSelector('html[data-ready="true"]');
-  if (testInfo.project.name !== 'no-external') {
-    // PDF.js is still CDN-hosted until Phase 1 bundles it locally.
-    await expect(page.locator('#pageTotal')).toHaveText('4');
-    await expect(page.locator('#pageJumpInput')).toHaveValue('2');
-  }
+  await expect(page.locator('#pageTotal')).toHaveText('4');
+  await expect(page.locator('#pageJumpInput')).toHaveValue('2');
   await page.locator('[data-back-to-draft]').click();
   await page.waitForSelector('html[data-ready="true"]');
   await expect(body.locator('.sourced-quote')).toHaveCount(3);
@@ -223,7 +220,7 @@ test('legacy IndexedDB upgrades and projects migrate once, preserving quote orde
   await expect(page.locator('.document-open')).toHaveCount(1);
   const downloadPromise = page.waitForEvent('download'); await page.locator('[data-backup-writing]').click();
   const backup = JSON.parse(await fs.readFile(await (await downloadPromise).path(), 'utf8'));
-  expect(backup.version).toBe(2); expect(backup.projects).toHaveLength(1); expect(backup.documents).toHaveLength(1); expect(backup.books[0].notes[0].id).toBe('old-quote');
+  expect(backup.version).toBe(3); expect(backup.projects).toHaveLength(1); expect(backup.documents).toHaveLength(1); expect(backup.books[0].notes[0].id).toBe('old-quote');
   page.once('dialog', dialog => dialog.accept()); await page.locator('[data-delete-document]').click();
   await expect(page.locator('.document-open')).toHaveCount(0); await page.reload();
   await page.waitForSelector('html[data-ready="true"]');

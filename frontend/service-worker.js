@@ -1,4 +1,4 @@
-const CACHE_NAME = "writing-notebook-v8";
+const CACHE_NAME = "writing-notebook-v9";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -14,6 +14,18 @@ const APP_SHELL = [
   "./lib/util.js",
   "./editor.html",
   "./assets/editor.bundle.js",
+  "./assets/vendor/pdfjs/pdf.min.mjs",
+  "./assets/vendor/pdfjs/pdf.worker.min.mjs",
+  "./assets/vendor/jspdf/jspdf.umd.min.js",
+  "./assets/vendor/fonts/fonts.css",
+  "./assets/vendor/fonts/dm-sans-latin-400-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-500-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-600-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-700-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-400-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-400-italic.woff2",
+  "./assets/vendor/fonts/literata-latin-500-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-600-normal.woff2",
   "./manifest.webmanifest",
   "./assets/app-icon-192.png",
   "./assets/app-icon-512.png",

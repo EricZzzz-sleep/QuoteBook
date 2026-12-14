@@ -19,7 +19,7 @@ test('getSavedBooks merges backend and browser-only local books', async ({ page,
   await gotoReady(page, '/shelf.html');
   // Insert a browser-only book into IndexedDB while backend already has a book
   await page.evaluate(async () => {
-    const req = indexedDB.open('reading-tracker', 2);
+    const req = indexedDB.open('reading-tracker');
     const db = await new Promise((resolve, reject) => {
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);

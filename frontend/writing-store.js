@@ -1,7 +1,10 @@
 const DATABASE = 'reading-tracker';
-const VERSION = 2;
-const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta'];
+const VERSION = 3;
+const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources'];
+const OCR_CACHE_LIMIT = 200;
 let databasePromise;
+
+export const SOURCE_COLORS = ['cover-teal', 'cover-gold', 'cover-coral', 'cover-plum', 'cover-slate'];
 
 export function openNotebookDatabase() {
   if (databasePromise) return databasePromise;
@@ -52,17 +55,49 @@ async function update(name, id, change) {
   });
 }
 
+export async function readOcrCache(bookId, pageNumber) {
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    const record = await transact('ocrCache', 'readonly', s => s.get(id));
+    if (!record || !Array.isArray(record.words)) return null;
+    await transact('ocrCache', 'readwrite', s => s.put({ ...record, lastUsedAt: Date.now() })).catch(() => {});
+    return record.words;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeOcrCache(bookId, pageNumber, words) {
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    await transact('ocrCache', 'readwrite', s => s.put({ id, bookId: String(bookId), page: Number(pageNumber), words, lastUsedAt: Date.now() }));
+    const all = await transact('ocrCache', 'readonly', s => s.getAll());
+    if (all.length > OCR_CACHE_LIMIT) {
+      const oldest = all.sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, all.length - OCR_CACHE_LIMIT);
+      for (const item of oldest) {
+        await transact('ocrCache', 'readwrite', s => s.delete(item.id));
+      }
+    }
+  } catch {
+    // Ignore storage quota issues for OCR cache
+  }
+}
+
 export const emptyContent = () => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 export const quoteKey = (quote) => quote.kind === 'manual' ? `manual:${quote.id}` : `pdf:${quote.bookId}:${quote.id}`;
 export const citation = (quote) => [quote.sourceTitle || 'Untitled source', quote.author, quote.page ? `p. ${quote.page}` : ''].filter(Boolean).join(' · ');
-export const sourceSnapshot = (quote) => ({ key: quoteKey(quote), quoteId: quote.id, bookId: quote.bookId || '', kind: quote.kind,
-  quote: quote.quote, note: quote.note || '', sourceTitle: quote.sourceTitle || '', author: quote.author || '', page: quote.page || null, missing: false });
+export const sourceSnapshot = (quote) => ({
+  key: quoteKey(quote), quoteId: quote.id, bookId: quote.bookId || '', kind: quote.kind,
+  quote: quote.quote, note: quote.note || '', sourceTitle: quote.sourceTitle || '', author: quote.author || '',
+  page: quote.page || null, color: quote.color || 'cover-teal', year: quote.year || '', missing: false,
+});
 
 export function normalizeQuotes(books, manualQuotes) {
   return [...books.filter(b => !b.isDemo).flatMap(book => (book.notes || []).map(note => ({
     ...note, kind: 'pdf', bookId: String(book.id), sourceTitle: book.title, author: book.author || '',
+    color: book.color || 'cover-teal', year: book.year || '',
     storageMode: book.storageMode || (book.pdfUrl ? 'backend' : 'browser'), totalPages: book.totalPages,
-  }))), ...manualQuotes.map(quote => ({ ...quote, kind: 'manual' }))]
+  }))), ...manualQuotes.map(quote => ({ ...quote, kind: 'manual', color: quote.color || 'cover-teal', year: quote.year || '' }))]
     .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
 }
 
@@ -70,6 +105,7 @@ export function documentText(node) {
   if (!node) return '';
   if (node.type === 'text') return node.text || '';
   if (node.type === 'sourcedQuote') return `${node.attrs.quote || ''} ${citation(node.attrs)}`;
+  if (node.type === 'inlineCitation') return (node.attrs?.items || []).map(item => citation(item)).join('; ');
   return (node.content || []).map(documentText).join(' ');
 }
 
@@ -85,6 +121,10 @@ export function documentMarkdown(document) {
         if (mark.type === 'link' && /^(https?:|mailto:)/i.test(mark.attrs?.href || '')) text = `[${text}](${mark.attrs.href.replace(/[()\s]/g, c => c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c))})`;
       }
       return text;
+    }
+    if (node.type === 'inlineCitation') {
+      const items = node.attrs?.items || [];
+      return `(${items.map(item => escapeMarkdown(citation(item))).join('; ')})`;
     }
     if (node.type === 'sourcedQuote') return `${String(node.attrs.quote || '[Source no longer available]').split('\n').map(line => `> ${escapeMarkdown(line)}`).join('\n')}\n>\n> — ${escapeMarkdown(citation(node.attrs))}\n\n`;
     if (node.type === 'hardBreak') return '  \n';
@@ -133,10 +173,11 @@ export class WritingStore {
       }
       this.online = true;
     } catch (error) { this.online = false; this.lastError = error; }
-    return (await transact(storeName, 'readonly', s => s.getAll())).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    return (await transact(storeName, 'readonly', s => s.getAll())).sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
   }
   listDocuments() { return this.listRecords('documents', '/api/documents/', 'documents'); }
   listManualQuotes() { return this.listRecords('manualQuotes', '/api/manual-quotes/', 'quotes'); }
+  listSources() { return this.listRecords('sources', '/api/sources/', 'sources'); }
   getDocument(id) { return transact('documents', 'readonly', s => s.get(id)); }
   async createDocument(title = 'Untitled document', content = emptyContent(), id = crypto.randomUUID()) {
     const now = new Date().toISOString();
@@ -159,8 +200,9 @@ export class WritingStore {
     let current;
     while ((current = await this.getDocument(id))?.dirty) {
       const creating = !current.remoteRevision;
+      const schemaVersion = current.schemaVersion || 1;
       const data = await this.request(`/api/documents/${creating ? '' : `${encodeURIComponent(id)}/`}`, {
-        method: creating ? 'POST' : 'PATCH', body: JSON.stringify({ id, title: current.title, content: current.content, schemaVersion: 1, revision: current.remoteRevision }),
+        method: creating ? 'POST' : 'PATCH', body: JSON.stringify({ id, title: current.title, content: current.content, schemaVersion, revision: current.remoteRevision }),
       });
       const remote = data.document;
       // Reconcile an acknowledged save without overwriting newer local typing.
@@ -188,6 +230,84 @@ export class WritingStore {
   async deleteManualQuote(quote) {
     if (quote.storageMode === 'backend') await this.request(`/api/manual-quotes/${encodeURIComponent(quote.id)}/`, { method: 'DELETE' });
     await transact('manualQuotes', 'readwrite', s => s.delete(quote.id));
+  }
+  async restoreBackup(payload, dryRun = false) {
+    if (this.mode === 'backend') {
+      try {
+        const res = await this.request(`/api/backup/restore/${dryRun ? '?dry_run=1' : ''}`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (!dryRun) {
+          await this.listDocuments();
+          await this.listManualQuotes();
+          await this.listSources();
+        }
+        return res.summary;
+      } catch (error) {
+        if (error.status && error.status >= 400 && error.status < 500) throw error;
+        // Fallback to browser restore only when backend is unreachable
+      }
+    }
+    return this.restoreBackupBrowser(payload, dryRun);
+  }
+  async restoreBackupBrowser(payload, dryRun = false) {
+    if (!payload || typeof payload !== 'object' || ![1, 2, 3].includes(payload.version)) {
+      throw new Error('Unsupported backup format.');
+    }
+    const summary = {
+      added: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
+      unchanged: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
+      conflicts: { documents: 0 },
+    };
+    const existingBooks = new Map((await transact('books', 'readonly', s => s.getAll())).map(b => [String(b.id), b]));
+    const existingDocs = new Map((await transact('documents', 'readonly', s => s.getAll())).map(d => [String(d.id), d]));
+    const existingQuotes = new Map((await transact('manualQuotes', 'readonly', s => s.getAll())).map(q => [String(q.id), q]));
+    const existingSources = new Map((await transact('sources', 'readonly', s => s.getAll())).map(s => [String(s.id), s]));
+
+    for (const src of payload.sources || []) {
+      if (!src?.id || !src?.title) continue;
+      if (existingSources.has(String(src.id))) summary.unchanged.sources++;
+      else {
+        summary.added.sources++;
+        if (!dryRun) await transact('sources', 'readwrite', s => s.put({ ...src, storageMode: 'browser' }));
+      }
+    }
+    for (const book of payload.books || []) {
+      if (!book?.id || !book?.title) continue;
+      if (existingBooks.has(String(book.id))) {
+        summary.unchanged.books++;
+      } else {
+        summary.added.books++;
+        summary.added.captures += Array.isArray(book.notes) ? book.notes.length : 0;
+        if (!dryRun) await transact('books', 'readwrite', s => s.put({ ...book, hasPdf: false, pdfUrl: '', storageMode: 'browser' }));
+      }
+    }
+    for (const mq of payload.manualQuotes || []) {
+      if (!mq?.id || !mq?.quote) continue;
+      if (existingQuotes.has(String(mq.id))) summary.unchanged.manualQuotes++;
+      else {
+        summary.added.manualQuotes++;
+        if (!dryRun) await transact('manualQuotes', 'readwrite', s => s.put({ ...mq, storageMode: 'browser' }));
+      }
+    }
+    for (const doc of payload.documents || []) {
+      if (!doc?.id || !doc?.content) continue;
+      const prev = existingDocs.get(String(doc.id));
+      if (!prev) {
+        summary.added.documents++;
+        if (!dryRun) await transact('documents', 'readwrite', s => s.put({ ...doc, storageMode: 'browser', dirty: false }));
+      } else if (prev.title === doc.title && JSON.stringify(prev.content) === JSON.stringify(doc.content)) {
+        summary.unchanged.documents++;
+      } else {
+        summary.conflicts.documents++;
+        if (!dryRun) {
+          const copyId = crypto.randomUUID();
+          await transact('documents', 'readwrite', s => s.put({ ...doc, id: copyId, title: `${doc.title || 'Untitled document'} (restored copy)`, storageMode: 'browser', dirty: false }));
+        }
+      }
+    }
+    return summary;
   }
   async migrateProjects(quotes) {
     let projects;

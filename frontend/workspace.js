@@ -166,11 +166,80 @@ export function openQuoteDialog(existing = null) {
 
 async function exportBackup() {
   const old = JSON.parse(bridge.getNotebookBackupJson(await bridge.getSavedBooks()));
-  old.version = 2;
+  old.version = 3;
+  old.sources = await store.listSources();
   old.documents = await transact('documents', 'readonly', s => s.getAll());
   old.manualQuotes = await store.listManualQuotes();
-  old.note = 'Contains documents, quote snapshots, manual sources, and reading metadata. PDF files are not included.';
+  old.note = 'Contains documents, quote snapshots, captures, manual quotes, sources, and reading metadata. PDF files are not included.';
   download('quotebook-backup.json', JSON.stringify(old, null, 2), 'application/json');
+}
+
+function openRestoreDialog() {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'writing-dialog';
+  dialog.setAttribute('aria-labelledby', 'restore-dialog-title');
+  dialog.innerHTML = `<form class="restore-form">
+    <div class="section-header"><div><p class="eyebrow">Notebook backup</p><h2 id="restore-dialog-title">Restore backup</h2></div><button class="dialog-close" type="button" aria-label="Close restore dialog" data-cancel>×</button></div>
+    <p class="dialog-help">Choose a QuoteBook backup file (.json). Existing documents with different content are never overwritten—both versions are kept.</p>
+    <label class="field-label"><span>Backup JSON file</span><input class="field-input" type="file" name="backupFile" accept="application/json,.json" required></label>
+    <div class="restore-preview" data-restore-preview hidden></div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <a class="ghost-action link-action" href="api/backup/full.zip" download="quotebook-full-backup.zip">Download full ZIP</a>
+      <button class="ghost-action" type="button" data-cancel>Cancel</button>
+      <button class="primary-action" type="submit" disabled>Restore notebook</button>
+    </div>
+  </form>`;
+  document.body.append(dialog);
+  const fileInput = dialog.querySelector('input[type=file]');
+  const previewSlot = dialog.querySelector('[data-restore-preview]');
+  const errorSlot = dialog.querySelector('.form-error');
+  const submitBtn = dialog.querySelector('[type=submit]');
+  let parsedPayload = null;
+
+  dialog.querySelectorAll('[data-cancel]').forEach(btn => { btn.onclick = () => dialog.close(); });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+  fileInput.onchange = async () => {
+    errorSlot.hidden = true;
+    previewSlot.hidden = true;
+    submitBtn.disabled = true;
+    parsedPayload = null;
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      parsedPayload = JSON.parse(text);
+      const summary = await store.restoreBackup(parsedPayload, true);
+      const added = summary.added || {};
+      const conflicts = summary.conflicts?.documents || 0;
+      previewSlot.innerHTML = `<p><strong>Ready to restore:</strong> ${added.documents || 0} documents, ${added.books || 0} books, ${added.captures || 0} PDF quotes, ${added.manualQuotes || 0} manual quotes.${conflicts ? ` <strong>${conflicts} document conflict(s)</strong> will be saved as restored copies.` : ''}</p>`;
+      previewSlot.hidden = false;
+      submitBtn.disabled = false;
+    } catch (error) {
+      errorSlot.textContent = error.message || 'Invalid backup file.';
+      errorSlot.hidden = false;
+    }
+  };
+
+  dialog.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    if (!parsedPayload) return;
+    submitBtn.disabled = true;
+    errorSlot.hidden = true;
+    try {
+      await store.restoreBackup(parsedPayload, false);
+      await bridge.refreshCurrentPage();
+      bridge.showStatus('Backup restored.');
+      dialog.close();
+    } catch (error) {
+      errorSlot.textContent = error.message || 'Restore failed.';
+      errorSlot.hidden = false;
+      submitBtn.disabled = false;
+    }
+  };
+
+  dialog.showModal();
 }
 
 function renameDocument(id) {
@@ -196,7 +265,7 @@ function renameDocument(id) {
 
 // Synchronously bind delegated actions on module load so early clicks before init() completes are never dropped.
 document.addEventListener('click', async event => {
-  const button = event.target.closest('[data-new-document], [data-new-quote], [data-edit-quote-key], [data-delete-library-quote], [data-delete-document], [data-rename-document], [data-backup-writing], [data-export-library]');
+  const button = event.target.closest('[data-new-document], [data-new-quote], [data-edit-quote-key], [data-delete-library-quote], [data-delete-document], [data-rename-document], [data-backup-writing], [data-restore-writing], [data-export-library]');
   if (!button) return;
   event.preventDefault();
   await readyPromise;
@@ -229,6 +298,7 @@ document.addEventListener('click', async event => {
       await store.deleteDocument(button.dataset.deleteDocument); await renderDesk();
     } else if (button.dataset.renameDocument) renameDocument(button.dataset.renameDocument);
     else if (button.matches('[data-backup-writing]')) await exportBackup();
+    else if (button.matches('[data-restore-writing]')) openRestoreDialog();
     else if (button.matches('[data-export-library]')) {
       const content = { type: 'doc', content: quotes.flatMap(q => [
         { type: 'sourcedQuote', attrs: sourceSnapshot(q) },

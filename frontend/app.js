@@ -1,13 +1,16 @@
-import { openNotebookDatabase } from "./writing-store.js";
+import { openNotebookDatabase, readOcrCache, writeOcrCache } from "./writing-store.js";
 import { initializeWorkspace, refreshWorkspace } from "./workspace.js";
 import { debounce, escapeHtml, safeFileName, todayKey } from "./lib/util.js";
 
 const BOOK_STORE = "books";
 const API_BASE_URL = window.READING_TRACKER_API_URL || window.location.origin;
-const PDF_JS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs";
-const PDF_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
-const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-const JSPDF_URL = "https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js";
+const PDF_JS_URL = "./assets/vendor/pdfjs/pdf.min.mjs";
+const PDF_WORKER_URL = "./assets/vendor/pdfjs/pdf.worker.min.mjs";
+const TESSERACT_URL = "./assets/vendor/tesseract/tesseract.min.js";
+const TESSERACT_WORKER_URL = "./assets/vendor/tesseract/worker.min.js";
+const TESSERACT_CORE_PATH = "./assets/vendor/tesseract";
+const TESSERACT_LANG_PATH = "./assets/vendor/tesseract/lang";
+const JSPDF_URL = "./assets/vendor/jspdf/jspdf.umd.min.js";
 const PROJECTS_KEY = "quotebook-assignment-projects-v1";
 
 let uploadInProgress = false;
@@ -260,11 +263,12 @@ async function recordReadingActivity(id, activity) {
   return book;
 }
 
-async function updateBookDetails(id, title, author) {
+async function updateBookDetails(id, details) {
+  const payload = { ...details, cover: getInitials(details.title) };
   try {
     const data = await apiRequest(`/api/books/${encodeURIComponent(id)}/`, {
       method: "PATCH",
-      body: JSON.stringify({ title, author, cover: getInitials(title) }),
+      body: JSON.stringify(payload),
     });
     return data.book;
   } catch (error) {
@@ -273,12 +277,28 @@ async function updateBookDetails(id, title, author) {
 
   const book = await getBook(id);
   if (!book) return null;
-  book.title = title;
-  book.author = author;
-  book.cover = getInitials(title);
-  book.updatedAt = new Date().toISOString();
+  Object.assign(book, payload, { updatedAt: new Date().toISOString() });
   await saveBook(book);
   return book;
+}
+
+async function reattachBookPdf(book, file) {
+  const { totalPages, coverImage } = await getPdfInfo(file);
+  if (book.storageMode === "backend") {
+    const formData = new FormData();
+    formData.append("pdf", file);
+    formData.append("totalPages", String(totalPages));
+    formData.append("coverImage", coverImage);
+    const data = await apiRequest(`/api/books/${encodeURIComponent(book.id)}/pdf/`, {
+      method: "POST",
+      body: formData,
+    });
+    return data.book;
+  }
+  const pdfBlob = file.slice(0, file.size, file.type || "application/pdf");
+  const updated = { ...book, pdfBlob, fileName: file.name, fileSize: file.size, totalPages, coverImage, hasPdf: true, updatedAt: new Date().toISOString() };
+  await saveBook(updated);
+  return updated;
 }
 
 async function deleteBook(id) {
@@ -578,28 +598,6 @@ function formatDate(value) {
     day: "numeric",
     year: "numeric",
   }).format(date);
-}
-
-function getOcrCacheKey(bookId, pageNumber) {
-  return `reading-tracker-ocr-v1:${bookId}:${pageNumber}`;
-}
-
-function readOcrCache(bookId, pageNumber) {
-  try {
-    const value = localStorage.getItem(getOcrCacheKey(bookId, pageNumber));
-    return value ? JSON.parse(value) : null;
-  } catch (error) {
-    console.warn("OCR cache could not be read", error);
-    return null;
-  }
-}
-
-function writeOcrCache(bookId, pageNumber, words) {
-  try {
-    localStorage.setItem(getOcrCacheKey(bookId, pageNumber), JSON.stringify(words));
-  } catch (error) {
-    console.warn("OCR cache could not be written", error);
-  }
 }
 
 function progressPercent(book) {
@@ -915,16 +913,43 @@ function ensureBookDetailsDialog() {
     <form class="book-details-modal" data-book-details-form>
       <div>
         <p class="eyebrow">Book details</p>
-        <h2>Rename book</h2>
+        <h2>Edit source details</h2>
       </div>
       <label class="field-label">
         <span>Book name</span>
-        <input class="field-input" name="title" type="text" required maxlength="120" autocomplete="off">
+        <input class="field-input" name="title" type="text" required maxlength="160" autocomplete="off">
       </label>
       <label class="field-label">
         <span>Author</span>
-        <input class="field-input" name="author" type="text" maxlength="100" autocomplete="off" placeholder="Unknown author">
+        <input class="field-input" name="author" type="text" maxlength="120" autocomplete="off" placeholder="Unknown author">
       </label>
+      <fieldset class="color-swatches">
+        <legend>Source color</legend>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-teal"><span class="swatch-dot cover-teal"></span>Teal</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-gold"><span class="swatch-dot cover-gold"></span>Ochre</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-coral"><span class="swatch-dot cover-coral"></span>Coral</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-plum"><span class="swatch-dot cover-plum"></span>Plum</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-slate"><span class="swatch-dot cover-slate"></span>Slate</label>
+      </fieldset>
+      <details class="biblio-details">
+        <summary>Bibliographic details (optional, for APA/MLA/Chicago/BibTeX)</summary>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Year</span><input class="field-input" name="year" maxlength="16" placeholder="2005"></label>
+          <label class="field-label"><span>Publisher</span><input class="field-input" name="publisher" maxlength="160" placeholder="Faber & Faber"></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Place</span><input class="field-input" name="place" maxlength="120" placeholder="London"></label>
+          <label class="field-label"><span>Edition</span><input class="field-input" name="edition" maxlength="64" placeholder="1st ed."></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Translator</span><input class="field-input" name="translator" maxlength="120"></label>
+          <label class="field-label"><span>Journal / Container</span><input class="field-input" name="containerTitle" maxlength="160"></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>URL</span><input class="field-input" name="url" maxlength="500"></label>
+          <label class="field-label"><span>DOI</span><input class="field-input" name="doi" maxlength="120"></label>
+        </div>
+      </details>
       <div class="modal-actions">
         <button class="ghost-action" type="button" data-close-book-details>Cancel</button>
         <button class="primary-action" type="submit">Save</button>
@@ -942,10 +967,15 @@ async function openBookDetailsDialog(id) {
   const dialog = ensureBookDetailsDialog();
   const form = dialog.querySelector("[data-book-details-form]");
   const title = form.elements.title;
-  const author = form.elements.author;
   form.dataset.bookId = id;
   title.value = book.title;
-  author.value = book.author || "";
+  form.elements.author.value = book.author || "";
+  for (const field of ["year", "publisher", "place", "edition", "translator", "containerTitle", "url", "doi"]) {
+    if (form.elements[field]) form.elements[field].value = book[field] || "";
+  }
+  const colorValue = book.color || "cover-teal";
+  const radio = form.querySelector(`input[name="color"][value="${colorValue}"]`) || form.querySelector('input[name="color"]');
+  if (radio) radio.checked = true;
   dialog.hidden = false;
   title.focus();
   title.select();
@@ -959,10 +989,18 @@ function closeBookDetailsDialog() {
 async function saveBookDetails(form) {
   const id = form.dataset.bookId;
   const nextTitle = normalizeTitle(form.elements.title.value);
-  const nextAuthor = normalizeTitle(form.elements.author.value);
   if (!id || !nextTitle) return;
 
-  await updateBookDetails(id, nextTitle, nextAuthor);
+  const details = {
+    title: nextTitle,
+    author: normalizeTitle(form.elements.author.value),
+    color: form.querySelector('input[name="color"]:checked')?.value || "cover-teal",
+  };
+  for (const field of ["year", "publisher", "place", "edition", "translator", "containerTitle", "url", "doi"]) {
+    if (form.elements[field]) details[field] = form.elements[field].value.trim();
+  }
+
+  await updateBookDetails(id, details);
   closeBookDetailsDialog();
   await refreshCurrentPage();
 }
@@ -1344,6 +1382,34 @@ async function renderReader() {
     return;
   }
 
+  if (!book.pdfBlob && !book.pdfUrl) {
+    document.querySelector("#readerTitle").textContent = book.title;
+    document.querySelector("#readerSidebarTitle").textContent = book.title;
+    document.querySelector("#readerSidebarMeta").textContent = `${book.author ? `By ${book.author}. ` : ""}PDF file not attached`;
+    document.querySelector("#textLayerStatus").textContent = "This book was restored from metadata backup without its PDF file.";
+    canvas.hidden = true;
+    message.hidden = false;
+    message.innerHTML = `<strong>PDF file missing</strong><br>Your saved quotes remain intact and citable. <button class="primary-action" type="button" data-reattach-pdf>Re-attach PDF</button>`;
+    const reattachInput = document.createElement("input");
+    reattachInput.type = "file";
+    reattachInput.accept = "application/pdf";
+    reattachInput.hidden = true;
+    document.body.append(reattachInput);
+    message.querySelector("[data-reattach-pdf]")?.addEventListener("click", () => reattachInput.click());
+    reattachInput.addEventListener("change", async () => {
+      const file = reattachInput.files?.[0];
+      if (!file) return;
+      try {
+        showStatus("Re-attaching PDF...");
+        await reattachBookPdf(book, file);
+        window.location.reload();
+      } catch (err) {
+        showStatus(err.message || "Could not re-attach PDF.", "error");
+      }
+    });
+    return;
+  }
+
   let pdfjs;
   let pdf;
   try {
@@ -1619,7 +1685,7 @@ async function renderReader() {
   }
 
   async function runOcrForPage(pageNumber) {
-    const cached = readOcrCache(book.id, pageNumber);
+    const cached = await readOcrCache(book.id, pageNumber);
     if (cached?.length) {
       renderOcrTextLayer(cached);
       setTextLayerStatus("Selectable text from OCR cache.");
@@ -1628,7 +1694,18 @@ async function renderReader() {
 
     setTextLayerStatus("Reading page text with OCR...");
     const Tesseract = await loadTesseract();
-    const result = await Tesseract.recognize(canvas, "eng");
+    const worker = await Tesseract.createWorker("eng", 1, {
+      workerPath: new URL(TESSERACT_WORKER_URL, window.location.href).href,
+      corePath: new URL(TESSERACT_CORE_PATH, window.location.href).href,
+      langPath: new URL(TESSERACT_LANG_PATH, window.location.href).href,
+      cacheMethod: "none",
+    });
+    let result;
+    try {
+      result = await worker.recognize(canvas);
+    } finally {
+      await worker.terminate();
+    }
     const sourceWords = result?.data?.words || [];
     const words = sourceWords
       .filter((word) => word.bbox)
@@ -1642,7 +1719,7 @@ async function renderReader() {
       .filter((word) => word.text && word.x1 > word.x0 && word.y1 > word.y0);
 
     if (!words.length) return false;
-    writeOcrCache(book.id, pageNumber, words);
+    await writeOcrCache(book.id, pageNumber, words);
     renderOcrTextLayer(words);
     setTextLayerStatus("Selectable text from OCR.");
     return true;

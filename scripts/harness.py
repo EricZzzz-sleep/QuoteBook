@@ -188,7 +188,37 @@ def check_offline_self_contained() -> tuple[bool, str]:
     return True, "No external CDN URLs in frontend/."
 
 
-def check_sw_app_shell() -> tuple[bool, str]:
+def check_vendor_reproducible_and_budget() -> tuple[bool, str]:
+    vendor_dir = ROOT / "frontend" / "assets" / "vendor"
+    if not vendor_dir.exists():
+        return False, "Missing frontend/assets/vendor/. Run `npm run build:vendor`."
+
+    def dir_fingerprint(path: Path) -> tuple[str, int]:
+        h = hashlib.sha256()
+        total = 0
+        for p in sorted(path.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(path).as_posix()
+                data = p.read_bytes()
+                total += len(data)
+                h.update(rel.encode("utf-8"))
+                h.update(hashlib.sha256(data).digest())
+        return h.hexdigest(), total
+
+    before_hash, _ = dir_fingerprint(vendor_dir)
+    res = run_cmd(["node", "scripts/build_vendor.js"])
+    if res.returncode != 0:
+        return False, f"build_vendor.js failed: {res.stderr.strip()}"
+    after_hash, total_bytes = dir_fingerprint(vendor_dir)
+    max_bytes = 15 * 1024 * 1024
+    if before_hash != after_hash:
+        return False, f"Vendor assets drifted (before={before_hash[:12]}, after={after_hash[:12]}). Rebuild and commit."
+    if total_bytes > max_bytes:
+        return False, f"Vendor assets exceed 15 MB budget ({total_bytes / (1024*1024):.2f} MB)."
+    return True, f"Vendor reproducible ({total_bytes / (1024*1024):.2f} MB <= 15 MB, sha256={after_hash[:12]})."
+
+
+def check_sw_app_shell(phase: int = 0) -> tuple[bool, str]:
     sw = (ROOT / "frontend" / "service-worker.js").read_text(encoding="utf-8")
     m = re.search(r"APP_SHELL\s*=\s*\[(.*?)\];", sw, re.S)
     if not m:
@@ -208,6 +238,16 @@ def check_sw_app_shell() -> tuple[bool, str]:
         issues.append(f"APP_SHELL entries missing on disk: {missing}")
     if missing_html:
         issues.append(f"HTML files missing from APP_SHELL: {missing_html}")
+    if phase >= 1:
+        required_vendor = [
+            "./assets/vendor/pdfjs/pdf.min.mjs",
+            "./assets/vendor/pdfjs/pdf.worker.min.mjs",
+            "./assets/vendor/jspdf/jspdf.umd.min.js",
+            "./assets/vendor/fonts/fonts.css",
+        ]
+        missing_vendor = [v for v in required_vendor if v not in entries]
+        if missing_vendor:
+            issues.append(f"Core vendor files missing from APP_SHELL: {missing_vendor}")
     if issues:
         return False, "; ".join(issues)
     return True, f"APP_SHELL valid ({len(entries)} entries)."
@@ -322,8 +362,9 @@ def main() -> int:
         ("L1", "python-syntax", 0, lambda: check_python_syntax(python_bin)),
         ("L1", "django-migrations-check", 0, lambda: check_migrations(python_bin)),
         ("L1", "dead-code-reachability", 0, check_dead_code_reachability),
-        ("L1", "sw-app-shell-integrity", 0, check_sw_app_shell),
+        ("L1", "sw-app-shell-integrity", 0, lambda: check_sw_app_shell(args.phase)),
         ("L1", "offline-self-contained", 1, check_offline_self_contained),
+        ("L1", "vendor-reproducible-and-budget", 1, check_vendor_reproducible_and_budget),
         # Layer 2
         ("L2", "django-backend-tests", 0, lambda: check_django_tests(python_bin)),
     ]
