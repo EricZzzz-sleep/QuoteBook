@@ -3404,3 +3404,48 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.restore-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 8px;
+}
+.restore-table th,
+.restore-table td {
+  padding: 4px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+.restore-table th[scope="row"],
+.restore-table thead th:first-child {
+  text-align: left;
+  font-weight: 500;
+}
+.restore-table thead th {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted, #6b665c);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.restore-preview p { margin: 0; }
+
+/* Reader: after a quote is saved, point to the next step of the journey. */
+.capture-next {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent, var(--teal));
+  border-radius: 8px;
+  background: var(--surface-strong);
+  font-size: 0.88rem;
+}
+.capture-next[hidden] { display: none; }
+.capture-next p { margin: 0; color: var(--ink); }
+.capture-next-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+
+/* Synthesis: keep the sort label on one line next to its select. */
+.synthesis-sort-label { display: inline-flex; align-items: center; gap: 8px; }
+.synthesis-sort-label > span { white-space: nowrap; font-size: 0.85rem; font-weight: 600; }

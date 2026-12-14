@@ -606,7 +606,7 @@ export async function mountEditor(context) {
       const list = $('[data-source-results]');
       list.innerHTML = clusters.length ? clusters.map(c => `
         <article class="source-result synthesis-rail-card">
-          <div class="quote-card-topline"><strong>${html(c.title)}</strong><span class="note-type">${(c.items || []).length} sources</span></div>
+          <div class="quote-card-topline"><strong>${html(c.title)}</strong><span class="note-type">${(c.items || []).length} passages</span></div>
           ${c.claimNote ? `<p>${html(c.claimNote)}</p>` : ''}
           <div class="synthesis-rail-items">${(c.items || []).map(it => `<span class="relation-pill relation-${html(it.relation)}">${html(it.relation)}</span> <small>${html(it.snapshot?.sourceTitle || 'Source')}</small>`).join(' · ')}</div>
           <div class="source-result-actions">
