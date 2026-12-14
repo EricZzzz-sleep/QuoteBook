@@ -5,15 +5,16 @@
   "main": "desktop/main.js",
   "scripts": {
     "desktop": "electron .",
-    "check:desktop": "node --check desktop/main.js",
+    "check:desktop": "node --check desktop/main.js && node --check desktop/policy.js && node --test desktop/policy.test.js",
     "icons": "node scripts/create_desktop_icons.js",
-    "build:backend": "npm run build:editor && node scripts/run_pyinstaller.js",
+    "build:backend": "npm run build:vendor && npm run build:editor && node scripts/run_pyinstaller.js",
     "build:mac": "npm run build:mac:arm64",
     "build:mac:arm64": "npm run icons && npm run build:backend && (electron-builder --mac dmg --arm64 --publish never || if [ -z \"$MAC_CERTIFICATE\" ] && [ -z \"$CSC_LINK\" ]; then MAC_ARCH=arm64 bash scripts/create_mac_dmg_fallback.sh; else exit 1; fi)",
     "build:mac:x64": "npm run icons && npm run build:backend && (electron-builder --mac dmg --x64 --publish never || if [ -z \"$MAC_CERTIFICATE\" ] && [ -z \"$CSC_LINK\" ]; then MAC_ARCH=x64 bash scripts/create_mac_dmg_fallback.sh; else exit 1; fi)",
     "build:win": "npm run icons && npm run build:backend && electron-builder --win nsis --publish never",
+    "build:vendor": "node scripts/build_vendor.js",
     "build:editor": "node scripts/build_editor.js",
-    "check:frontend": "node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
+    "check:frontend": "node --check frontend/lib/util.js && node --check frontend/pdf-view.js && node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
     "test:browser": "npm run build:editor && playwright test"
   },
   "build": {
@@ -21,7 +22,8 @@
     "productName": "QuoteBook",
     "afterPack": "scripts/sign_mac_app.js",
     "files": [
-      "desktop/main.js"
+      "desktop/main.js",
+      "desktop/policy.js"
     ],
     "extraResources": [
       {
@@ -65,8 +67,15 @@
     "esbuild": "0.28.2"
   },
   "dependencies": {
+    "@fontsource/dm-sans": "5.3.1",
+    "@fontsource/literata": "5.3.1",
+    "@tesseract.js-data/eng": "1.0.0",
     "@tiptap/core": "3.31.3",
     "@tiptap/pm": "3.31.3",
-    "@tiptap/starter-kit": "3.31.3"
+    "@tiptap/starter-kit": "3.31.3",
+    "@tiptap/suggestion": "3.31.3",
+    "jspdf": "2.5.1",
+    "pdfjs-dist": "4.10.38",
+    "tesseract.js": "5.1.1"
   }
 }

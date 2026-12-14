@@ -1,7 +1,10 @@
 const DATABASE = 'reading-tracker';
-const VERSION = 2;
-const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta'];
+const VERSION = 5;
+const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources', 'synthesisClusters', 'pageText'];
+const OCR_CACHE_LIMIT = 200;
 let databasePromise;
+
+export const SOURCE_COLORS = ['cover-teal', 'cover-gold', 'cover-coral', 'cover-plum', 'cover-slate'];
 
 export function openNotebookDatabase() {
   if (databasePromise) return databasePromise;
@@ -52,17 +55,80 @@ async function update(name, id, change) {
   });
 }
 
+export async function readOcrCache(bookId, pageNumber) {
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    const record = await transact('ocrCache', 'readonly', s => s.get(id));
+    if (!record || !Array.isArray(record.words)) return null;
+    await transact('ocrCache', 'readwrite', s => s.put({ ...record, lastUsedAt: Date.now() })).catch(() => {});
+    return record.words;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeOcrCache(bookId, pageNumber, words) {
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    await transact('ocrCache', 'readwrite', s => s.put({ id, bookId: String(bookId), page: Number(pageNumber), words, lastUsedAt: Date.now() }));
+    const all = await transact('ocrCache', 'readonly', s => s.getAll());
+    if (all.length > OCR_CACHE_LIMIT) {
+      const oldest = all.sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, all.length - OCR_CACHE_LIMIT);
+      for (const item of oldest) {
+        await transact('ocrCache', 'readwrite', s => s.delete(item.id));
+      }
+    }
+  } catch {
+    // Ignore storage quota issues for OCR cache
+  }
+}
+
+export async function savePageText(bookId, pageNumber, text) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!bookId || !cleaned) return;
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    await transact('pageText', 'readwrite', s => s.put({ id, bookId: String(bookId), page: Number(pageNumber), text: cleaned, updatedAt: Date.now() }));
+  } catch {
+    // Ignore storage quota issues for page text cache
+  }
+}
+
+export async function searchPageText(query, bookId = null) {
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return [];
+  try {
+    const all = await transact('pageText', 'readonly', s => s.getAll());
+    return all
+      .filter(entry => (!bookId || String(entry.bookId) === String(bookId)) && String(entry.text || '').toLowerCase().includes(needle))
+      .slice(0, 30)
+      .map(entry => {
+        const lower = entry.text.toLowerCase();
+        const idx = lower.indexOf(needle);
+        const start = Math.max(0, idx - 40);
+        const end = Math.min(entry.text.length, idx + needle.length + 60);
+        return { bookId: entry.bookId, page: entry.page, snippet: entry.text.slice(start, end) };
+      });
+  } catch {
+    return [];
+  }
+}
+
 export const emptyContent = () => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 export const quoteKey = (quote) => quote.kind === 'manual' ? `manual:${quote.id}` : `pdf:${quote.bookId}:${quote.id}`;
 export const citation = (quote) => [quote.sourceTitle || 'Untitled source', quote.author, quote.page ? `p. ${quote.page}` : ''].filter(Boolean).join(' · ');
-export const sourceSnapshot = (quote) => ({ key: quoteKey(quote), quoteId: quote.id, bookId: quote.bookId || '', kind: quote.kind,
-  quote: quote.quote, note: quote.note || '', sourceTitle: quote.sourceTitle || '', author: quote.author || '', page: quote.page || null, missing: false });
+export const sourceSnapshot = (quote) => ({
+  key: quoteKey(quote), quoteId: quote.id, bookId: quote.bookId || '', kind: quote.kind,
+  quote: quote.quote, note: quote.note || '', sourceTitle: quote.sourceTitle || '', author: quote.author || '',
+  page: quote.page || null, color: quote.color || 'cover-teal', year: quote.year || '', missing: false,
+});
 
 export function normalizeQuotes(books, manualQuotes) {
   return [...books.filter(b => !b.isDemo).flatMap(book => (book.notes || []).map(note => ({
     ...note, kind: 'pdf', bookId: String(book.id), sourceTitle: book.title, author: book.author || '',
+    color: book.color || 'cover-teal', year: book.year || '',
     storageMode: book.storageMode || (book.pdfUrl ? 'backend' : 'browser'), totalPages: book.totalPages,
-  }))), ...manualQuotes.map(quote => ({ ...quote, kind: 'manual' }))]
+  }))), ...manualQuotes.map(quote => ({ ...quote, kind: 'manual', color: quote.color || 'cover-teal', year: quote.year || '' }))]
     .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
 }
 
@@ -70,11 +136,186 @@ export function documentText(node) {
   if (!node) return '';
   if (node.type === 'text') return node.text || '';
   if (node.type === 'sourcedQuote') return `${node.attrs.quote || ''} ${citation(node.attrs)}`;
+  if (node.type === 'inlineCitation') return (node.attrs?.items || []).map(item => citation(item)).join('; ');
   return (node.content || []).map(documentText).join(' ');
 }
 
+export function hasInlineCitation(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'inlineCitation') return true;
+  return Array.isArray(node.content) && node.content.some(hasInlineCitation);
+}
+
+export function buildCitationIndex(documents) {
+  const index = new Map();
+  for (const doc of documents || []) {
+    if (!doc?.id || !doc?.content) continue;
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'sourcedQuote' && node.attrs?.key) {
+        seen.add(`${node.attrs.key}||block`);
+      } else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+        for (const item of node.attrs.items) {
+          if (item?.key) seen.add(`${item.key}||inline`);
+        }
+      }
+      if (Array.isArray(node.content)) node.content.forEach(walk);
+    };
+    walk(doc.content);
+    for (const pair of [...seen].sort()) {
+      const [key, type] = pair.split('||');
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push({ documentId: String(doc.id), title: doc.title || 'Untitled document', type });
+    }
+  }
+  return index;
+}
+
+export function buildBookCitationMap(documents) {
+  const map = new Map();
+  for (const doc of documents || []) {
+    if (!doc?.id || !doc?.content) continue;
+    const bookIds = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'sourcedQuote' && node.attrs?.bookId) bookIds.add(String(node.attrs.bookId));
+      else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+        for (const item of node.attrs.items) {
+          if (item?.bookId) bookIds.add(String(item.bookId));
+        }
+      }
+      if (Array.isArray(node.content)) node.content.forEach(walk);
+    };
+    walk(doc.content);
+    for (const bid of bookIds) {
+      if (!map.has(bid)) map.set(bid, []);
+      map.get(bid).push({ documentId: String(doc.id), title: doc.title || 'Untitled document' });
+    }
+  }
+  return map;
+}
+
+function shortAuthor(author, sourceTitle) {
+  const clean = String(author || '').trim();
+  if (clean) {
+    const parts = clean.split(/\s+/);
+    return parts.length > 1 ? parts[parts.length - 1] : clean;
+  }
+  const title = String(sourceTitle || 'Source').trim();
+  return title.length > 22 ? `${title.slice(0, 20).trimEnd()}…` : title;
+}
+
+export function formatInlinePillLabel(items) {
+  const parts = (items || []).map(item => {
+    const who = shortAuthor(item.author, item.sourceTitle);
+    const pagePart = item.page ? `, p. ${item.page}` : '';
+    return `${who}${pagePart}`;
+  });
+  return `[${parts.join('; ')}]`;
+}
+
+function collectCitedSources(content, books = [], sources = []) {
+  const bookById = new Map((books || []).map(b => [String(b.id), b]));
+  const sourceByKey = new Map((sources || []).map(s => [`${s.title}||${s.author || ''}`, s]));
+  const cited = new Map();
+
+  const addItem = (item) => {
+    if (!item) return;
+    const sid = item.bookId ? `pdf:${item.bookId}` : `manual:${item.sourceTitle || ''}||${item.author || ''}`;
+    if (cited.has(sid)) return;
+    const book = item.bookId ? bookById.get(String(item.bookId)) : null;
+    const src = !book ? sourceByKey.get(`${item.sourceTitle || ''}||${item.author || ''}`) : null;
+    const meta = book || src || {};
+    cited.set(sid, {
+      id: sid,
+      title: meta.title || item.sourceTitle || 'Untitled source',
+      author: meta.author || item.author || '',
+      year: meta.year || item.year || '',
+      publisher: meta.publisher || '',
+      place: meta.place || '',
+      edition: meta.edition || '',
+      translator: meta.translator || '',
+      containerTitle: meta.containerTitle || '',
+      url: meta.url || '',
+      doi: meta.doi || '',
+    });
+  };
+
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'sourcedQuote') addItem(node.attrs);
+    else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
+      node.attrs.items.forEach(addItem);
+    }
+    if (Array.isArray(node.content)) node.content.forEach(walk);
+  };
+  walk(content);
+  return [...cited.values()].sort((a, b) => (a.author || a.title).localeCompare(b.author || b.title));
+}
+
+function formatReferenceEntry(src, style) {
+  const author = src.author || 'Unknown author';
+  const year = src.year || 'n.d.';
+  const pub = [src.place, src.publisher].filter(Boolean).join(': ');
+  if (style === 'apa') {
+    return `- ${author} (${year}). *${src.title}*.${src.publisher ? ` ${src.publisher}.` : ''}${src.doi ? ` https://doi.org/${src.doi}` : src.url ? ` ${src.url}` : ''}`;
+  }
+  if (style === 'mla') {
+    return `- ${author}. *${src.title}*.${src.publisher ? ` ${src.publisher},` : ''} ${year}.`;
+  }
+  if (style === 'chicago') {
+    return `- ${author}. ${year}. *${src.title}*.${pub ? ` ${pub}.` : ''}`;
+  }
+  if (style === 'bibtex') {
+    const key = `${shortAuthor(src.author, src.title).toLowerCase().replace(/[^a-z0-9]/g, '')}${src.year || 'nd'}`;
+    const fields = [
+      `  title = {${src.title}}`,
+      src.author ? `  author = {${src.author}}` : '',
+      src.year ? `  year = {${src.year}}` : '',
+      src.publisher ? `  publisher = {${src.publisher}}` : '',
+      src.url ? `  url = {${src.url}}` : '',
+      src.doi ? `  doi = {${src.doi}}` : '',
+    ].filter(Boolean).join(',\n');
+    return `@book{${key},\n${fields}\n}`;
+  }
+  return `- ${[src.title, src.author, src.year ? `(${src.year})` : '', src.publisher].filter(Boolean).join(' · ')}`;
+}
+
+export function formatDocumentWithBibliography(document, books = [], sources = [], style = 'markdown') {
+  const citedSources = collectCitedSources(document.content, books, sources);
+  const missingYearSources = citedSources.filter(s => !s.year).map(s => s.title);
+
+  if (style === 'bibtex') {
+    const bib = citedSources.map(s => formatReferenceEntry(s, 'bibtex')).join('\n\n');
+    return { text: bib ? `${bib}\n` : '% No cited sources in this document.\n', missingYearSources, citedSources };
+  }
+
+  const inlineFormatter = (items) => {
+    if (style === 'apa' || style === 'chicago') {
+      return `(${items.map(item => {
+        const who = shortAuthor(item.author, item.sourceTitle);
+        const yr = item.year || citedSources.find(s => s.title === item.sourceTitle)?.year || 'n.d.';
+        return `${who}, ${yr}${item.page ? `, p. ${item.page}` : ''}`;
+      }).join('; ')})`;
+    }
+    if (style === 'mla') {
+      return `(${items.map(item => `${shortAuthor(item.author, item.sourceTitle)}${item.page ? ` ${item.page}` : ''}`).join('; ')})`;
+    }
+    return `(${items.map(item => citation(item)).join('; ')})`;
+  };
+
+  let md = documentMarkdown(document, { inlineFormatter });
+  if (citedSources.length) {
+    const heading = style === 'mla' ? 'Works Cited' : 'References';
+    md += `\n## ${heading}\n\n${citedSources.map(s => formatReferenceEntry(s, style)).join('\n')}\n`;
+  }
+  return { text: md, missingYearSources, citedSources };
+}
+
 const escapeMarkdown = value => String(value || '').replace(/([\\`*_{}\[\]<>#!|])/g, '\\$1');
-export function documentMarkdown(document) {
+export function documentMarkdown(document, options = {}) {
+  const inlineFormatter = options.inlineFormatter || ((items) => `(${items.map(item => escapeMarkdown(citation(item))).join('; ')})`);
   function render(node, indent = '') {
     const children = () => (node.content || []).map(n => render(n, indent)).join('');
     if (node.type === 'text') {
@@ -85,6 +326,9 @@ export function documentMarkdown(document) {
         if (mark.type === 'link' && /^(https?:|mailto:)/i.test(mark.attrs?.href || '')) text = `[${text}](${mark.attrs.href.replace(/[()\s]/g, c => c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c))})`;
       }
       return text;
+    }
+    if (node.type === 'inlineCitation') {
+      return inlineFormatter(node.attrs?.items || []);
     }
     if (node.type === 'sourcedQuote') return `${String(node.attrs.quote || '[Source no longer available]').split('\n').map(line => `> ${escapeMarkdown(line)}`).join('\n')}\n>\n> — ${escapeMarkdown(citation(node.attrs))}\n\n`;
     if (node.type === 'hardBreak') return '  \n';
@@ -133,10 +377,72 @@ export class WritingStore {
       }
       this.online = true;
     } catch (error) { this.online = false; this.lastError = error; }
-    return (await transact(storeName, 'readonly', s => s.getAll())).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    return (await transact(storeName, 'readonly', s => s.getAll())).sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
   }
   listDocuments() { return this.listRecords('documents', '/api/documents/', 'documents'); }
   listManualQuotes() { return this.listRecords('manualQuotes', '/api/manual-quotes/', 'quotes'); }
+  listSources() { return this.listRecords('sources', '/api/sources/', 'sources'); }
+  listClusters() { return this.listRecords('synthesisClusters', '/api/clusters/', 'clusters'); }
+  getCluster(id) { return transact('synthesisClusters', 'readonly', s => s.get(id)); }
+  async saveCluster(value, existing = null) {
+    const now = new Date().toISOString();
+    const id = existing?.id || crypto.randomUUID();
+    const record = {
+      ...existing,
+      ...value,
+      id,
+      storageMode: existing?.storageMode || this.mode,
+      remoteRevision: existing?.remoteRevision ?? existing?.revision ?? 0,
+      localVersion: (existing?.localVersion || 0) + 1,
+      dirty: (existing?.storageMode || this.mode) === 'backend',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    await transact('synthesisClusters', 'readwrite', s => s.put(record));
+    if (record.storageMode === 'backend') {
+      return this.flushCluster(id);
+    }
+    return record;
+  }
+  flushCluster(id) {
+    const key = `cluster:${id}`;
+    if (this.flushes.has(key)) return this.flushes.get(key);
+    const promise = this.flushClusterLoop(id).finally(() => this.flushes.delete(key));
+    this.flushes.set(key, promise);
+    return promise;
+  }
+  async flushClusterLoop(id) {
+    let current;
+    while ((current = await this.getCluster(id))?.dirty) {
+      const creating = !current.remoteRevision;
+      const data = await this.request(`/api/clusters/${creating ? '' : `${encodeURIComponent(id)}/`}`, {
+        method: creating ? 'POST' : 'PATCH',
+        body: JSON.stringify({
+          id,
+          title: current.title,
+          claimNote: current.claimNote || '',
+          tags: current.tags || [],
+          items: current.items || [],
+          revision: current.remoteRevision,
+        }),
+      });
+      const remote = data.cluster;
+      await update('synthesisClusters', id, latest => latest && ({
+        ...latest,
+        ...remote,
+        storageMode: 'backend',
+        remoteRevision: remote.revision,
+        dirty: latest.localVersion !== current.localVersion,
+      }));
+    }
+    return current;
+  }
+  async deleteCluster(cluster) {
+    if (cluster.storageMode === 'backend' && (cluster.remoteRevision || cluster.revision)) {
+      await this.request(`/api/clusters/${encodeURIComponent(cluster.id)}/`, { method: 'DELETE' });
+    }
+    await transact('synthesisClusters', 'readwrite', s => s.delete(cluster.id));
+  }
   getDocument(id) { return transact('documents', 'readonly', s => s.get(id)); }
   async createDocument(title = 'Untitled document', content = emptyContent(), id = crypto.randomUUID()) {
     const now = new Date().toISOString();
@@ -146,7 +452,9 @@ export class WritingStore {
   stageDocument(id, changes) {
     return update('documents', id, current => {
       if (!current) return null;
-      return { ...current, ...changes, updatedAt: new Date().toISOString(), localVersion: (current.localVersion || 0) + 1, dirty: current.storageMode === 'backend' };
+      const nextContent = changes.content || current.content;
+      const schemaVersion = hasInlineCitation(nextContent) ? 2 : 1;
+      return { ...current, ...changes, schemaVersion, updatedAt: new Date().toISOString(), localVersion: (current.localVersion || 0) + 1, dirty: current.storageMode === 'backend' };
     });
   }
   flushDocument(id) {
@@ -159,8 +467,9 @@ export class WritingStore {
     let current;
     while ((current = await this.getDocument(id))?.dirty) {
       const creating = !current.remoteRevision;
+      const schemaVersion = current.schemaVersion || 1;
       const data = await this.request(`/api/documents/${creating ? '' : `${encodeURIComponent(id)}/`}`, {
-        method: creating ? 'POST' : 'PATCH', body: JSON.stringify({ id, title: current.title, content: current.content, schemaVersion: 1, revision: current.remoteRevision }),
+        method: creating ? 'POST' : 'PATCH', body: JSON.stringify({ id, title: current.title, content: current.content, schemaVersion, revision: current.remoteRevision }),
       });
       const remote = data.document;
       // Reconcile an acknowledged save without overwriting newer local typing.
@@ -188,6 +497,92 @@ export class WritingStore {
   async deleteManualQuote(quote) {
     if (quote.storageMode === 'backend') await this.request(`/api/manual-quotes/${encodeURIComponent(quote.id)}/`, { method: 'DELETE' });
     await transact('manualQuotes', 'readwrite', s => s.delete(quote.id));
+  }
+  async restoreBackup(payload, dryRun = false) {
+    if (this.mode === 'backend') {
+      try {
+        const res = await this.request(`/api/backup/restore/${dryRun ? '?dry_run=1' : ''}`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (!dryRun) {
+          await this.listDocuments();
+          await this.listManualQuotes();
+          await this.listSources();
+          await this.listClusters();
+        }
+        return res.summary;
+      } catch (error) {
+        if (error.status && error.status >= 400 && error.status < 500) throw error;
+        // Fallback to browser restore only when backend is unreachable
+      }
+    }
+    return this.restoreBackupBrowser(payload, dryRun);
+  }
+  async restoreBackupBrowser(payload, dryRun = false) {
+    if (!payload || typeof payload !== 'object' || ![1, 2, 3].includes(payload.version)) {
+      throw new Error('Unsupported backup format.');
+    }
+    const summary = {
+      added: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
+      unchanged: { books: 0, captures: 0, sources: 0, manualQuotes: 0, documents: 0 },
+      conflicts: { documents: 0 },
+    };
+    const existingBooks = new Map((await transact('books', 'readonly', s => s.getAll())).map(b => [String(b.id), b]));
+    const existingDocs = new Map((await transact('documents', 'readonly', s => s.getAll())).map(d => [String(d.id), d]));
+    const existingQuotes = new Map((await transact('manualQuotes', 'readonly', s => s.getAll())).map(q => [String(q.id), q]));
+    const existingSources = new Map((await transact('sources', 'readonly', s => s.getAll())).map(s => [String(s.id), s]));
+
+    for (const src of payload.sources || []) {
+      if (!src?.id || !src?.title) continue;
+      if (existingSources.has(String(src.id))) summary.unchanged.sources++;
+      else {
+        summary.added.sources++;
+        if (!dryRun) await transact('sources', 'readwrite', s => s.put({ ...src, storageMode: 'browser' }));
+      }
+    }
+    for (const book of payload.books || []) {
+      if (!book?.id || !book?.title) continue;
+      if (existingBooks.has(String(book.id))) {
+        summary.unchanged.books++;
+      } else {
+        summary.added.books++;
+        summary.added.captures += Array.isArray(book.notes) ? book.notes.length : 0;
+        if (!dryRun) await transact('books', 'readwrite', s => s.put({ ...book, hasPdf: false, pdfUrl: '', storageMode: 'browser' }));
+      }
+    }
+    for (const mq of payload.manualQuotes || []) {
+      if (!mq?.id || !mq?.quote) continue;
+      if (existingQuotes.has(String(mq.id))) summary.unchanged.manualQuotes++;
+      else {
+        summary.added.manualQuotes++;
+        if (!dryRun) await transact('manualQuotes', 'readwrite', s => s.put({ ...mq, storageMode: 'browser' }));
+      }
+    }
+    for (const doc of payload.documents || []) {
+      if (!doc?.id || !doc?.content) continue;
+      const prev = existingDocs.get(String(doc.id));
+      if (!prev) {
+        summary.added.documents++;
+        if (!dryRun) await transact('documents', 'readwrite', s => s.put({ ...doc, storageMode: 'browser', dirty: false }));
+      } else if (prev.title === doc.title && JSON.stringify(prev.content) === JSON.stringify(doc.content)) {
+        summary.unchanged.documents++;
+      } else {
+        summary.conflicts.documents++;
+        if (!dryRun) {
+          const copyId = crypto.randomUUID();
+          await transact('documents', 'readwrite', s => s.put({ ...doc, id: copyId, title: `${doc.title || 'Untitled document'} (restored copy)`, storageMode: 'browser', dirty: false }));
+        }
+      }
+    }
+    const existingClusters = new Map((await transact('synthesisClusters', 'readonly', s => s.getAll())).map(c => [String(c.id), c]));
+    for (const cluster of payload.synthesisClusters || []) {
+      if (!cluster?.id || !cluster?.title || !Array.isArray(cluster.items)) continue;
+      if (!existingClusters.has(String(cluster.id))) {
+        if (!dryRun) await transact('synthesisClusters', 'readwrite', s => s.put({ ...cluster, storageMode: 'browser', dirty: false }));
+      }
+    }
+    return summary;
   }
   async migrateProjects(quotes) {
     let projects;

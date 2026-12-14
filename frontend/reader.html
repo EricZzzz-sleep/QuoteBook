@@ -8,9 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/app-icon-192.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/vendor/fonts/fonts.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="reader">
@@ -28,6 +26,7 @@
 
       <nav class="nav-list" aria-label="Notebook sections">
         <a class="nav-item" href="index.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Writing desk</span></a>
+        <a class="nav-item" href="synthesis.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 10h18M9 4v16M15 4v16"/></svg><span>Synthesis</span></a>
         <a class="nav-item" href="notes.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v17H5zM9 2v4M15 2v4M9 10h6M9 14h6M9 18h3"/></svg><span>Quote library</span></a>
         <a class="nav-item active" href="shelf.html" aria-current="page"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h4v16H4zM8 4h4v16H8zM15 4l4-1 4 16-4 1zM2 21h20"/></svg><span>My shelf</span></a>
       </nav>
@@ -50,6 +49,7 @@
         </div>
         <div class="topbar-actions">
           <a class="primary-action link-action" data-back-to-draft hidden>← Back to draft</a>
+          <button class="ghost-action" type="button" data-toggle-compare aria-pressed="false">Compare</button>
           <a class="ghost-action link-action" id="readerQuotesLink" href="notes.html">Quotes</a>
           <a class="ghost-action link-action" href="shelf.html">Back to shelf</a>
         </div>
@@ -78,16 +78,45 @@
           <div class="reader-progress" aria-hidden="true">
             <span id="readerProgressBar"></span>
           </div>
+          <div class="reader-search-bar">
+            <label class="sr-only" for="readerSearchInput">Search inside this PDF</label>
+            <input id="readerSearchInput" class="field-input" type="search" data-reader-search placeholder="Search inside this PDF…">
+            <button class="ghost-action" type="button" data-reader-search-btn>Find</button>
+          </div>
+          <div class="reader-search-results" data-reader-search-results hidden></div>
           <p class="text-layer-status" id="textLayerStatus">Preparing selectable text...</p>
 
           <div class="pdf-stage">
             <div class="pdf-page-frame">
               <canvas id="pdfCanvas"></canvas>
+              <div class="pdf-highlight-layer" id="pdfHighlightLayer"></div>
               <div role="group" class="text-layer" id="textLayer" aria-label="Selectable page text"></div>
               <button class="selection-action" id="saveSelectedQuote" type="button" hidden>Save quote</button>
             </div>
             <p class="empty-state" id="readerMessage">Loading PDF...</p>
           </div>
+        </section>
+
+        <section class="compare-pane" data-compare-pane hidden aria-label="Compare source">
+          <div class="compare-header">
+            <label class="compare-select-label">
+              <span class="sr-only">Choose source to compare</span>
+              <select class="field-input" data-compare-source></select>
+            </label>
+            <button class="ghost-action" type="button" data-close-compare>Close</button>
+          </div>
+          <div class="compare-pdf-nav" data-compare-pdf-nav hidden>
+            <button class="ghost-action" type="button" data-compare-prev>Previous</button>
+            <span data-compare-page-label>Page 1</span>
+            <button class="ghost-action" type="button" data-compare-next>Next</button>
+          </div>
+          <div class="compare-stage" data-compare-stage>
+            <div class="pdf-page-frame compare-frame">
+              <canvas data-compare-canvas></canvas>
+              <div class="text-layer" data-compare-text-layer></div>
+            </div>
+          </div>
+          <div class="compare-synthesis-list" data-compare-synthesis hidden></div>
         </section>
 
         <section class="capture-panel" aria-label="Reading captures">

@@ -4,8 +4,19 @@ const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+const {
+  DEFAULT_DESKTOP_PORT,
+  isAllowedExternalUrl,
+  isAppOrigin,
+  resolvePort,
+} = require("./policy.js");
 
 app.commandLine.appendSwitch("high-dpi-support", "1");
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 let backendProcess;
 let mainWindow;
@@ -18,16 +29,32 @@ function isDev() {
   return !app.isPackaged;
 }
 
-function findOpenPort() {
-  return new Promise((resolve, reject) => {
+function isPortFree(port) {
+  return new Promise((resolve) => {
     const server = net.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = address.port;
-      server.close(() => resolve(port));
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => {
+      server.close(() => resolve(true));
     });
-    server.on("error", reject);
   });
+}
+
+function portConfigPath(dataDir) {
+  return path.join(dataDir, "backend-port.json");
+}
+
+function readSavedPort(dataDir) {
+  try {
+    const raw = fs.readFileSync(portConfigPath(dataDir), "utf8");
+    const parsed = JSON.parse(raw);
+    return Number.isInteger(parsed?.port) ? parsed.port : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedPort(dataDir, port) {
+  fs.writeFileSync(portConfigPath(dataDir), JSON.stringify({ port }, null, 2), "utf8");
 }
 
 function backendExecutablePath() {
@@ -36,7 +63,12 @@ function backendExecutablePath() {
 }
 
 function backendDevCommand(port, dataDir) {
-  const python = process.platform === "win32" ? "python" : "python3";
+  const localVenv = process.platform === "win32"
+    ? path.join(__dirname, "..", ".venv", "Scripts", "python.exe")
+    : path.join(__dirname, "..", ".venv", "bin", "python");
+  const python = fs.existsSync(localVenv)
+    ? localVenv
+    : (process.platform === "win32" ? "python" : "python3");
   return {
     command: python,
     args: [
@@ -86,6 +118,7 @@ function showMainWindow() {
   const window = mainWindow;
   try {
     if (!isWindowAlive(window)) return false;
+    if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
     return true;
@@ -120,9 +153,24 @@ function waitForBackend(port, timeoutMs = 30000) {
 }
 
 async function startBackend() {
-  const port = await findOpenPort();
   const dataDir = app.getPath("userData");
   fs.mkdirSync(dataDir, { recursive: true });
+
+  const saved = readSavedPort(dataDir);
+  const resolution = await resolvePort({
+    saved,
+    preferred: DEFAULT_DESKTOP_PORT,
+    isFree: isPortFree,
+  });
+
+  if (!resolution.ok) {
+    throw new Error(resolution.message);
+  }
+
+  const port = resolution.port;
+  if (!resolution.persisted) {
+    writeSavedPort(dataDir, port);
+  }
 
   const backend = isDev() ? backendDevCommand(port, dataDir) : backendPackagedCommand(port, dataDir);
   backendProcess = spawn(backend.command, backend.args, {
@@ -130,6 +178,7 @@ async function startBackend() {
     env: {
       ...process.env,
       QUOTEBOOK_DATA_DIR: dataDir,
+      QUOTEBOOK_DEBUG: "0",
       PORT: String(port),
     },
     stdio: isDev() ? "inherit" : "pipe",
@@ -172,8 +221,19 @@ async function createWindow(port) {
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) {
+      shell.openExternal(url);
+    }
     return { action: "deny" };
+  });
+
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!isAppOrigin(url, port)) {
+      event.preventDefault();
+      if (isAllowedExternalUrl(url)) {
+        shell.openExternal(url);
+      }
+    }
   });
 
   await window.loadURL(`http://127.0.0.1:${port}/`);
@@ -211,22 +271,30 @@ async function startApp() {
   }
 }
 
-app.whenReady().then(() => {
-  startApp();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0 || !isWindowAlive(mainWindow)) {
+if (gotSingleInstanceLock) {
+  app.on("second-instance", () => {
+    if (!showMainWindow()) {
       startApp();
-    } else {
-      showMainWindow();
     }
   });
-});
 
-app.on("before-quit", () => {
-  isQuitting = true;
-  stopBackend();
-});
+  app.whenReady().then(() => {
+    startApp();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0 || !isWindowAlive(mainWindow)) {
+        startApp();
+      } else {
+        showMainWindow();
+      }
+    });
+  });
 
-app.on("window-all-closed", () => {
-  app.quit();
-});
+  app.on("before-quit", () => {
+    isQuitting = true;
+    stopBackend();
+  });
+
+  app.on("window-all-closed", () => {
+    app.quit();
+  });
+}

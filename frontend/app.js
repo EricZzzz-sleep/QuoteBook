@@ -1,24 +1,25 @@
-import { openNotebookDatabase } from "./writing-store.js";
-import { initializeWorkspace, refreshWorkspace } from "./workspace.js";
+import { openNotebookDatabase, readOcrCache, writeOcrCache, savePageText } from "./writing-store.js";
+import { initializeWorkspace, refreshWorkspace, getCitationIndex, getBookCitationMap, getClustersCache } from "./workspace.js";
+import { openPdfDocument, renderPdfPage, renderAnchorOverlays, highlightMatchingTextInLayer } from "./pdf-view.js";
+import { debounce, escapeHtml, safeFileName, todayKey } from "./lib/util.js";
 
 const BOOK_STORE = "books";
-const DEFAULT_API_BASE_URL = window.location.protocol === "file:" ? "http://localhost:8000" : window.location.origin;
-const API_BASE_URL = window.READING_TRACKER_API_URL || DEFAULT_API_BASE_URL;
-const PDF_JS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs";
-const PDF_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
-const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-const JSPDF_URL = "https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js";
-const STUDY_DAILY_GOAL_KEY = "quotebook-study-daily-pages-goal";
-const STUDY_FINISH_GOALS_KEY = "quotebook-study-finish-goals";
+const API_BASE_URL = window.READING_TRACKER_API_URL || window.location.origin;
+const PDF_JS_URL = "./assets/vendor/pdfjs/pdf.min.mjs";
+const PDF_WORKER_URL = "./assets/vendor/pdfjs/pdf.worker.min.mjs";
+const TESSERACT_URL = "./assets/vendor/tesseract/tesseract.min.js";
+const TESSERACT_WORKER_URL = "./assets/vendor/tesseract/worker.min.js";
+const TESSERACT_CORE_PATH = "./assets/vendor/tesseract";
+const TESSERACT_LANG_PATH = "./assets/vendor/tesseract/lang";
+const JSPDF_URL = "./assets/vendor/jspdf/jspdf.umd.min.js";
 const PROJECTS_KEY = "quotebook-assignment-projects-v1";
-const ACTIVE_PROJECT_KEY = "quotebook-active-project-v1";
-const DEMO_BOOK_ID = "quotebook-demo-reading";
 
 let uploadInProgress = false;
 let storagePersistencePromise;
 let tesseractPromise;
 let jsPdfPromise;
 let deferredInstallPrompt;
+let cachedShelfBooks = [];
 
 function ensureStatusRegion() {
   let region = document.querySelector("[data-app-status]");
@@ -55,10 +56,8 @@ function registerServiceWorker() {
   });
 }
 
-function openDatabase() { return openNotebookDatabase(); }
-
 async function withStore(mode, callback) {
-  const db = await openDatabase();
+  const db = await openNotebookDatabase();
 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(BOOK_STORE, mode);
@@ -86,10 +85,6 @@ async function getSavedBooks() {
     console.warn("Backend unavailable, using browser storage", error);
   }
 
-  if (backendBooks.length) {
-    return sortBooksByUpdatedAt(backendBooks);
-  }
-
   let localBooks = [];
   try {
     localBooks = (await withStore("readonly", (store) => store.getAll())) || [];
@@ -101,9 +96,10 @@ async function getSavedBooks() {
     console.warn("Browser storage unavailable, using backend library", error);
   }
 
+  // Merge local and backend books by ID so offline browser books remain visible alongside server books.
   const mergedBooks = new Map();
-  localBooks.forEach((book) => mergedBooks.set(book.id, book));
-  backendBooks.forEach((book) => mergedBooks.set(book.id, book));
+  localBooks.forEach((book) => mergedBooks.set(String(book.id), book));
+  backendBooks.forEach((book) => mergedBooks.set(String(book.id), book));
 
   return sortBooksByUpdatedAt(Array.from(mergedBooks.values()));
 }
@@ -152,11 +148,6 @@ async function getBackendBooks() {
 async function getBackendBook(id) {
   const data = await apiRequest(`/api/books/${encodeURIComponent(id)}/`);
   return data.book;
-}
-
-async function getBackendStats() {
-  const data = await apiRequest("/api/stats/");
-  return data.stats;
 }
 
 async function uploadBookToBackend(file, metadata) {
@@ -273,11 +264,12 @@ async function recordReadingActivity(id, activity) {
   return book;
 }
 
-async function updateBookDetails(id, title, author) {
+async function updateBookDetails(id, details) {
+  const payload = { ...details, cover: getInitials(details.title) };
   try {
     const data = await apiRequest(`/api/books/${encodeURIComponent(id)}/`, {
       method: "PATCH",
-      body: JSON.stringify({ title, author, cover: getInitials(title) }),
+      body: JSON.stringify(payload),
     });
     return data.book;
   } catch (error) {
@@ -286,12 +278,28 @@ async function updateBookDetails(id, title, author) {
 
   const book = await getBook(id);
   if (!book) return null;
-  book.title = title;
-  book.author = author;
-  book.cover = getInitials(title);
-  book.updatedAt = new Date().toISOString();
+  Object.assign(book, payload, { updatedAt: new Date().toISOString() });
   await saveBook(book);
   return book;
+}
+
+async function reattachBookPdf(book, file) {
+  const { totalPages, coverImage } = await getPdfInfo(file);
+  if (book.storageMode === "backend") {
+    const formData = new FormData();
+    formData.append("pdf", file);
+    formData.append("totalPages", String(totalPages));
+    formData.append("coverImage", coverImage);
+    const data = await apiRequest(`/api/books/${encodeURIComponent(book.id)}/pdf/`, {
+      method: "POST",
+      body: formData,
+    });
+    return data.book;
+  }
+  const pdfBlob = file.slice(0, file.size, file.type || "application/pdf");
+  const updated = { ...book, pdfBlob, fileName: file.name, fileSize: file.size, totalPages, coverImage, hasPdf: true, updatedAt: new Date().toISOString() };
+  await saveBook(updated);
+  return updated;
 }
 
 async function deleteBook(id) {
@@ -299,6 +307,7 @@ async function deleteBook(id) {
     await apiRequest(`/api/books/${encodeURIComponent(id)}/`, {
       method: "DELETE",
     });
+    await withStore("readwrite", (store) => store.delete(id)).catch(() => {});
     return;
   } catch (error) {
     console.warn("Backend unavailable, deleting book locally", error);
@@ -363,36 +372,6 @@ async function deleteBookQuote(bookId, quoteId) {
   return book;
 }
 
-async function updateBookQuoteStatus(bookId, quoteId, status) {
-  try {
-    const response = await apiRequest(`/api/books/${encodeURIComponent(bookId)}/captures/${encodeURIComponent(quoteId)}/`, {
-      method: "PATCH",
-      body: JSON.stringify({ status }),
-    });
-    return response.book || null;
-  } catch (error) {
-    console.warn("Backend unavailable, updating quote review status locally", error);
-  }
-
-  const book = await getBook(bookId);
-  if (!book) return null;
-  const now = new Date().toISOString();
-  const notes = Array.isArray(book.notes) ? book.notes : [];
-  book.notes = notes.map((note) => {
-    if (String(note.id) !== String(quoteId)) return note;
-    return {
-      ...note,
-      status,
-      reviewCount: Number(note.reviewCount || 0) + 1,
-      lastReviewedAt: now,
-      masteredAt: status === "mastered" ? now : "",
-    };
-  });
-  book.updatedAt = now;
-  await saveBook(book);
-  return book;
-}
-
 function getInitials(title) {
   return title
     .replace(/\.pdf$/i, "")
@@ -411,27 +390,8 @@ function formatTitle(fileName) {
     .trim();
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
 function normalizeTitle(value) {
   return value.replace(/\s+/g, " ").trim();
-}
-
-function todayKey() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDays(dateKey, days) {
-  const date = new Date(`${dateKey}T00:00:00`);
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
 }
 
 function parseNonNegativeInteger(value, fallback = 0) {
@@ -482,116 +442,8 @@ function mergeLocalReadingActivity(book, activity) {
   book.readingActivity = nextEntries.sort((first, second) => first.date.localeCompare(second.date));
 }
 
-function getDailyPageGoal() {
-  try {
-    return parseNonNegativeInteger(localStorage.getItem(STUDY_DAILY_GOAL_KEY), 20);
-  } catch (error) {
-    console.warn("Daily goal could not be read", error);
-    return 20;
-  }
-}
-
-function saveDailyPageGoal(value) {
-  const goal = Math.min(Math.max(parseNonNegativeInteger(value, 20), 1), 999);
-  try {
-    localStorage.setItem(STUDY_DAILY_GOAL_KEY, String(goal));
-  } catch (error) {
-    console.warn("Daily goal could not be saved", error);
-  }
-  return goal;
-}
-
-function getFinishGoals() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STUDY_FINISH_GOALS_KEY) || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch (error) {
-    console.warn("Finish goals could not be read", error);
-    return {};
-  }
-}
-
-function saveFinishGoal(bookId, finishDate) {
-  const goals = getFinishGoals();
-  if (finishDate) goals[bookId] = finishDate;
-  else delete goals[bookId];
-  try {
-    localStorage.setItem(STUDY_FINISH_GOALS_KEY, JSON.stringify(goals));
-  } catch (error) {
-    console.warn("Finish goal could not be saved", error);
-  }
-  return goals;
-}
-
 function getBookLastReadAt(book) {
   return book.lastReadAt || book.updatedAt || book.uploadedAt || "";
-}
-
-function getDemoBooks() {
-  const now = new Date().toISOString();
-  return [{
-    id: DEMO_BOOK_ID,
-    title: "Example Reading: Power and Memory",
-    author: "QuoteBook demo",
-    fileName: "example-class-reading.pdf",
-    fileSize: 0,
-    fileType: "application/pdf",
-    totalPages: 18,
-    currentPage: 7,
-    uploadedAt: now,
-    updatedAt: now,
-    lastReadAt: now,
-    readingDates: [todayKey()],
-    readingActivity: [{ date: todayKey(), secondsRead: 840, pagesRead: 7, quotesSaved: 3 }],
-    notes: [
-      {
-        id: "demo-quote-argument",
-        quote: "A strong argument does not only make a claim; it leaves a trail of evidence the reader can follow.",
-        note: "Useful for explaining why quote evidence matters in essays.",
-        page: 3,
-        tags: ["argument", "evidence", "essay"],
-        createdAt: now,
-        status: "learning",
-        reviewCount: 1,
-      },
-      {
-        id: "demo-quote-memory",
-        quote: "Memory becomes public when a community decides which stories are worth repeating.",
-        note: "Connects to class discussion about collective memory.",
-        page: 6,
-        tags: ["memory", "community", "discussion"],
-        createdAt: now,
-        status: "new",
-        reviewCount: 0,
-      },
-      {
-        id: "demo-quote-power",
-        quote: "Power often appears most stable when its assumptions are no longer questioned.",
-        note: "Good evidence for a paragraph about invisible authority.",
-        page: 11,
-        tags: ["power", "authority", "evidence"],
-        createdAt: now,
-        status: "mastered",
-        reviewCount: 2,
-        masteredAt: now,
-      },
-    ],
-    vocabulary: [],
-    summaries: [],
-    cover: "EX",
-    coverImage: "",
-    color: "cover-gold",
-    storageMode: "demo",
-    isDemo: true,
-  }];
-}
-
-function isDemoBook(book) {
-  return Boolean(book?.isDemo || String(book?.id || "") === DEMO_BOOK_ID);
-}
-
-function getDisplayBooks(books) {
-  return books.length ? books : getDemoBooks();
 }
 
 function formatRelativeDate(value) {
@@ -616,18 +468,16 @@ function normalizeTags(value) {
     .slice(0, 8);
 }
 
-function getKeywordStats(quotes) {
-  const groups = new Map();
-  quotes.forEach((quote) => {
-    new Set(normalizeTags(quote.tags || [])).forEach((tag) => {
-      const key = tag.toLowerCase();
-      if (!groups.has(key)) {
-        groups.set(key, { tag, count: 0 });
-      }
-      groups.get(key).count += 1;
-    });
-  });
-  return Array.from(groups.values()).sort((first, second) => second.count - first.count || first.tag.localeCompare(second.tag));
+function getAllQuotes(books) {
+  return books.flatMap((book) => {
+    const notes = Array.isArray(book.notes) ? book.notes : [];
+    return notes.map((note) => ({
+      ...note,
+      bookId: book.id,
+      bookTitle: book.title,
+      bookAuthor: book.author || "",
+    }));
+  }).sort((first, second) => new Date(second.createdAt || 0) - new Date(first.createdAt || 0));
 }
 
 function getRecentKeywords(books, limit = 8) {
@@ -646,177 +496,19 @@ function getRecentKeywords(books, limit = 8) {
   return keywords.slice(0, limit);
 }
 
-function getProjects() {
+function readLegacyProjects() {
   try {
     const parsed = JSON.parse(localStorage.getItem(PROJECTS_KEY) || "[]");
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((project) => project && project.id && project.name)
-      .map((project) => ({
-        id: String(project.id),
-        name: normalizeTitle(project.name).slice(0, 80) || "Untitled project",
-        quoteRefs: Array.isArray(project.quoteRefs)
-          ? project.quoteRefs.filter((ref) => ref?.bookId && ref?.quoteId)
-          : [],
-        createdAt: project.createdAt || new Date().toISOString(),
-        updatedAt: project.updatedAt || project.createdAt || new Date().toISOString(),
-      }));
-  } catch (error) {
-    console.warn("Projects could not be loaded", error);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
     return [];
   }
-}
-
-function saveProjects(projects) {
-  try {
-    localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
-  } catch (error) {
-    console.warn("Projects could not be saved", error);
-  }
-}
-
-function getActiveProjectId(projects = getProjects()) {
-  const savedId = localStorage.getItem(ACTIVE_PROJECT_KEY) || "";
-  if (projects.some((project) => project.id === savedId)) return savedId;
-  return projects[0]?.id || "";
-}
-
-function setActiveProjectId(id) {
-  try {
-    if (id) localStorage.setItem(ACTIVE_PROJECT_KEY, id);
-    else localStorage.removeItem(ACTIVE_PROJECT_KEY);
-  } catch (error) {
-    console.warn("Active project could not be saved", error);
-  }
-}
-
-function createProject(name) {
-  const title = normalizeTitle(name).slice(0, 80);
-  if (!title) return null;
-  const now = new Date().toISOString();
-  const projects = getProjects();
-  const project = {
-    id: crypto.randomUUID(),
-    name: title,
-    quoteRefs: [],
-    createdAt: now,
-    updatedAt: now,
-  };
-  saveProjects([project, ...projects]);
-  setActiveProjectId(project.id);
-  return project;
-}
-
-function getQuoteRefKey(ref) {
-  return `${ref.bookId}:${ref.quoteId}`;
-}
-
-function getActiveProject(projects = getProjects()) {
-  const activeId = getActiveProjectId(projects);
-  return projects.find((project) => project.id === activeId) || projects[0] || null;
-}
-
-function addQuoteToProject(bookId, quoteId) {
-  const projects = getProjects();
-  const activeProject = getActiveProject(projects);
-  if (!activeProject) return null;
-  const ref = { bookId: String(bookId), quoteId: String(quoteId) };
-  const existing = new Set(activeProject.quoteRefs.map(getQuoteRefKey));
-  if (!existing.has(getQuoteRefKey(ref))) {
-    activeProject.quoteRefs = [ref, ...activeProject.quoteRefs];
-    activeProject.updatedAt = new Date().toISOString();
-    saveProjects(projects);
-  }
-  return activeProject;
-}
-
-function removeQuoteFromProject(projectId, bookId, quoteId) {
-  const projects = getProjects();
-  const project = projects.find((entry) => entry.id === projectId);
-  if (!project) return null;
-  const removeKey = getQuoteRefKey({ bookId, quoteId });
-  project.quoteRefs = project.quoteRefs.filter((ref) => getQuoteRefKey(ref) !== removeKey);
-  project.updatedAt = new Date().toISOString();
-  saveProjects(projects);
-  return project;
-}
-
-function getProjectQuotes(project, quotes) {
-  if (!project) return [];
-  const quoteMap = new Map(quotes.map((quote) => [getQuoteRefKey({ bookId: quote.bookId, quoteId: quote.id }), quote]));
-  return project.quoteRefs.map((ref) => quoteMap.get(getQuoteRefKey(ref))).filter(Boolean);
-}
-
-function quoteHasKeyword(quote, keyword) {
-  const selected = String(keyword || "").toLowerCase();
-  if (!selected) return true;
-  return normalizeTags(quote.tags || []).some((tag) => tag.toLowerCase() === selected);
-}
-
-function quoteMatchesQuery(quote, query) {
-  const cleanQuery = normalizeCaptureText(query || "").replace(/^#/, "").toLowerCase();
-  if (!cleanQuery) return true;
-  const page = String(getNotePage(quote.page));
-  const searchableText = [
-    quote.quote,
-    quote.note,
-    quote.bookTitle,
-    quote.bookAuthor,
-    page,
-    `page ${page}`,
-    normalizeTags(quote.tags || []).join(" "),
-  ].map((value) => normalizeCaptureText(String(value || "")).toLowerCase()).join(" ");
-
-  return searchableText.includes(cleanQuery);
-}
-
-function filterQuotes(quotes, query = "", keyword = "") {
-  return quotes.filter((quote) => quoteHasKeyword(quote, keyword) && quoteMatchesQuery(quote, query));
-}
-
-function getRelatedKeywordStats(quotes, selectedKeyword) {
-  const selected = String(selectedKeyword || "").toLowerCase();
-  return getKeywordStats(quotes.map((quote) => ({
-    ...quote,
-    tags: normalizeTags(quote.tags || []).filter((tag) => tag.toLowerCase() !== selected),
-  })));
-}
-
-function getNotesKeywordFilter() {
-  const keyword = new URLSearchParams(window.location.search).get("keyword") || "";
-  return normalizeTags(keyword)[0] || "";
-}
-
-function setNotesKeywordFilter(keyword) {
-  const params = new URLSearchParams(window.location.search);
-  const normalized = normalizeTags(keyword)[0] || "";
-  if (normalized) params.set("keyword", normalized);
-  else params.delete("keyword");
-  const nextQuery = params.toString();
-  window.history.replaceState({}, "", `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}`);
-  return normalized;
-}
-
-function createKeywordChip(tag, count, options = {}) {
-  const active = options.active ? " active" : "";
-  const small = options.small ? " small" : "";
-  const dataset = options.reader
-    ? `data-reader-keyword="${escapeHtml(tag)}"`
-    : `data-notes-keyword="${escapeHtml(tag)}"`;
-  const countMarkup = Number.isFinite(count) ? `<strong>${escapeHtml(String(count))}</strong>` : "";
-  return `
-    <button class="keyword-chip${active}${small}" type="button" ${dataset}>
-      <span>#${escapeHtml(tag)}</span>
-      ${countMarkup}
-    </button>
-  `;
 }
 
 function createKeywordTagList(tags, options = {}) {
   const normalized = normalizeTags(tags || []);
   if (!normalized.length) return "";
   const items = normalized.map((tag) => {
-    if (options.buttons) return createKeywordChip(tag, null, { small: true });
     if (options.links) {
       return `<a class="keyword-chip small" href="notes.html?keyword=${encodeURIComponent(tag)}">#${escapeHtml(tag)}</a>`;
     }
@@ -863,64 +555,12 @@ function renderKeywordInputTools(input, chipSlot, suggestionSlot, suggestions = 
 
   const visibleSuggestions = suggestions.filter((tag) => !selected.has(tag.toLowerCase())).slice(0, 8);
   suggestionSlot.innerHTML = visibleSuggestions.length
-    ? `<span>Recent</span>${visibleSuggestions.map((tag) => createKeywordChip(tag, null, { reader: true, small: true })).join("")}`
+    ? `<span>Recent</span>${visibleSuggestions.map((tag) => `
+        <button class="keyword-chip small" type="button" data-reader-keyword="${escapeHtml(tag)}">
+          <span>#${escapeHtml(tag)}</span>
+        </button>
+      `).join("")}`
     : "";
-}
-
-function getKeywordBriefMarkdown(keyword, quotes, relatedKeywords) {
-  const lines = [`# #${keyword}`, ""];
-  if (relatedKeywords.length) {
-    lines.push(`Related keywords: ${relatedKeywords.map((entry) => `#${entry.tag}`).join(", ")}`);
-    lines.push("");
-  }
-
-  quotes.forEach((quote) => {
-    const tags = normalizeTags(quote.tags || []);
-    lines.push(`## ${quote.bookTitle} - Page ${getNotePage(quote.page)}`);
-    lines.push("");
-    lines.push(`> ${normalizeCaptureText(quote.quote || "")}`);
-    if (quote.note) {
-      lines.push("");
-      lines.push(`Note: ${normalizeCaptureText(quote.note)}`);
-    }
-    if (tags.length) {
-      lines.push("");
-      lines.push(`Keywords: ${tags.map((tag) => `#${tag}`).join(" ")}`);
-    }
-    lines.push("");
-  });
-
-  return lines.join("\n");
-}
-
-function appendQuoteMarkdown(lines, quote) {
-  const tags = normalizeTags(quote.tags || []);
-  lines.push(`## ${quote.bookTitle || "Untitled reading"} - Page ${getNotePage(quote.page)}`);
-  lines.push("");
-  lines.push(`> ${normalizeCaptureText(quote.quote || "")}`);
-  if (quote.note) {
-    lines.push("");
-    lines.push(`Note: ${normalizeCaptureText(quote.note)}`);
-  }
-  if (tags.length) {
-    lines.push("");
-    lines.push(`Keywords: ${tags.map((tag) => `#${tag}`).join(" ")}`);
-  }
-  lines.push("");
-}
-
-function getEvidenceMarkdown(title, quotes) {
-  const lines = [`# ${title}`, ""];
-  if (!quotes.length) {
-    lines.push("No saved quotes yet.");
-    return lines.join("\n");
-  }
-  quotes.forEach((quote) => appendQuoteMarkdown(lines, quote));
-  return lines.join("\n");
-}
-
-function getProjectBriefMarkdown(project, quotes) {
-  return getEvidenceMarkdown(`${project.name} Evidence Brief`, quotes);
 }
 
 function getNotebookBackupJson(books) {
@@ -942,20 +582,8 @@ function getNotebookBackupJson(books) {
     exportedAt: new Date().toISOString(),
     note: "This backup contains reading metadata and saved quote notes, not PDF files.",
     books: exportableBooks,
-    projects: getProjects(),
+    projects: readLegacyProjects(),
   }, null, 2);
-}
-
-function truncateEnd(value, maxLength = 50) {
-  const text = normalizeCaptureText(value || "");
-  return text.length > maxLength ? `${text.slice(0, maxLength).trimEnd()}...` : text;
-}
-
-function getReadingDates(book) {
-  const dates = Array.isArray(book.readingDates) ? book.readingDates : [];
-  const lastRead = getBookLastReadAt(book);
-  const lastReadDate = lastRead ? lastRead.slice(0, 10) : "";
-  return Array.from(new Set([...dates, lastReadDate].filter(Boolean)));
 }
 
 function normalizeCaptureText(value) {
@@ -971,28 +599,6 @@ function formatDate(value) {
     day: "numeric",
     year: "numeric",
   }).format(date);
-}
-
-function getOcrCacheKey(bookId, pageNumber) {
-  return `reading-tracker-ocr-v1:${bookId}:${pageNumber}`;
-}
-
-function readOcrCache(bookId, pageNumber) {
-  try {
-    const value = localStorage.getItem(getOcrCacheKey(bookId, pageNumber));
-    return value ? JSON.parse(value) : null;
-  } catch (error) {
-    console.warn("OCR cache could not be read", error);
-    return null;
-  }
-}
-
-function writeOcrCache(bookId, pageNumber, words) {
-  try {
-    localStorage.setItem(getOcrCacheKey(bookId, pageNumber), JSON.stringify(words));
-  } catch (error) {
-    console.warn("OCR cache could not be written", error);
-  }
 }
 
 function progressPercent(book) {
@@ -1232,15 +838,42 @@ function sortShelfBooks(books, sort) {
   return sorted.sort((first, second) => new Date(getBookLastReadAt(second) || 0) - new Date(getBookLastReadAt(first) || 0));
 }
 
+function renderShelfFromCache() {
+  const grid = document.querySelector("[data-book-grid]");
+  if (!grid) return;
+
+  if (!cachedShelfBooks.length) {
+    grid.innerHTML = `<div class="empty-library"><strong>Room for your first reading.</strong><p>Add a PDF and we’ll keep your place, your quotes, and your notes together.</p><button class="primary-action" type="button" data-upload-pdf>Add a reading</button><br><a class="text-link" href="notes.html">Open your quote library <span aria-hidden="true">↗</span></a></div>`;
+    fitSidebarText();
+    return;
+  }
+
+  const query = getShelfSearchQuery();
+  const visibleBooks = sortShelfBooks(
+    cachedShelfBooks.filter((book) => matchesShelfSearch(book, query)),
+    getActiveShelfSort()
+  );
+  if (!visibleBooks.length) {
+    renderEmptyState(grid, "No books match your search yet.", "No matching books");
+    fitSidebarText();
+    return;
+  }
+
+  grid.innerHTML = visibleBooks.map(createBookCard).join("");
+  fitSidebarText();
+}
+
 function bindShelfFilters() {
-  document.addEventListener("change", async (event) => {
+  const debouncedFilter = debounce(() => renderShelfFromCache(), 200);
+
+  document.addEventListener("change", (event) => {
     if (!event.target.matches("[data-shelf-sort]")) return;
-    await renderShelf();
+    renderShelfFromCache();
   });
 
-  document.addEventListener("input", async (event) => {
+  document.addEventListener("input", (event) => {
     if (!event.target.matches("[data-shelf-search]")) return;
-    await renderShelf();
+    debouncedFilter();
   });
 }
 
@@ -1281,16 +914,43 @@ function ensureBookDetailsDialog() {
     <form class="book-details-modal" data-book-details-form>
       <div>
         <p class="eyebrow">Book details</p>
-        <h2>Rename book</h2>
+        <h2>Edit source details</h2>
       </div>
       <label class="field-label">
         <span>Book name</span>
-        <input class="field-input" name="title" type="text" required maxlength="120" autocomplete="off">
+        <input class="field-input" name="title" type="text" required maxlength="160" autocomplete="off">
       </label>
       <label class="field-label">
         <span>Author</span>
-        <input class="field-input" name="author" type="text" maxlength="100" autocomplete="off" placeholder="Unknown author">
+        <input class="field-input" name="author" type="text" maxlength="120" autocomplete="off" placeholder="Unknown author">
       </label>
+      <fieldset class="color-swatches">
+        <legend>Source color</legend>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-teal"><span class="swatch-dot cover-teal"></span>Teal</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-gold"><span class="swatch-dot cover-gold"></span>Ochre</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-coral"><span class="swatch-dot cover-coral"></span>Coral</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-plum"><span class="swatch-dot cover-plum"></span>Plum</label>
+        <label class="swatch-option"><input type="radio" name="color" value="cover-slate"><span class="swatch-dot cover-slate"></span>Slate</label>
+      </fieldset>
+      <details class="biblio-details">
+        <summary>Bibliographic details (optional, for APA/MLA/Chicago/BibTeX)</summary>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Year</span><input class="field-input" name="year" maxlength="16" placeholder="2005"></label>
+          <label class="field-label"><span>Publisher</span><input class="field-input" name="publisher" maxlength="160" placeholder="Faber & Faber"></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Place</span><input class="field-input" name="place" maxlength="120" placeholder="London"></label>
+          <label class="field-label"><span>Edition</span><input class="field-input" name="edition" maxlength="64" placeholder="1st ed."></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>Translator</span><input class="field-input" name="translator" maxlength="120"></label>
+          <label class="field-label"><span>Journal / Container</span><input class="field-input" name="containerTitle" maxlength="160"></label>
+        </div>
+        <div class="quote-source-fields">
+          <label class="field-label"><span>URL</span><input class="field-input" name="url" maxlength="500"></label>
+          <label class="field-label"><span>DOI</span><input class="field-input" name="doi" maxlength="120"></label>
+        </div>
+      </details>
       <div class="modal-actions">
         <button class="ghost-action" type="button" data-close-book-details>Cancel</button>
         <button class="primary-action" type="submit">Save</button>
@@ -1308,10 +968,15 @@ async function openBookDetailsDialog(id) {
   const dialog = ensureBookDetailsDialog();
   const form = dialog.querySelector("[data-book-details-form]");
   const title = form.elements.title;
-  const author = form.elements.author;
   form.dataset.bookId = id;
   title.value = book.title;
-  author.value = book.author || "";
+  form.elements.author.value = book.author || "";
+  for (const field of ["year", "publisher", "place", "edition", "translator", "containerTitle", "url", "doi"]) {
+    if (form.elements[field]) form.elements[field].value = book[field] || "";
+  }
+  const colorValue = book.color || "cover-teal";
+  const radio = form.querySelector(`input[name="color"][value="${colorValue}"]`) || form.querySelector('input[name="color"]');
+  if (radio) radio.checked = true;
   dialog.hidden = false;
   title.focus();
   title.select();
@@ -1325,10 +990,18 @@ function closeBookDetailsDialog() {
 async function saveBookDetails(form) {
   const id = form.dataset.bookId;
   const nextTitle = normalizeTitle(form.elements.title.value);
-  const nextAuthor = normalizeTitle(form.elements.author.value);
   if (!id || !nextTitle) return;
 
-  await updateBookDetails(id, nextTitle, nextAuthor);
+  const details = {
+    title: nextTitle,
+    author: normalizeTitle(form.elements.author.value),
+    color: form.querySelector('input[name="color"]:checked')?.value || "cover-teal",
+  };
+  for (const field of ["year", "publisher", "place", "edition", "translator", "containerTitle", "url", "doi"]) {
+    if (form.elements[field]) details[field] = form.elements[field].value.trim();
+  }
+
+  await updateBookDetails(id, details);
   closeBookDetailsDialog();
   await refreshCurrentPage();
 }
@@ -1372,129 +1045,8 @@ function bindRenameControls() {
   });
 }
 
-function bindNotesTools() {
+function bindQuotePageTools() {
   document.addEventListener("click", async (event) => {
-    const keywordButton = event.target.closest("[data-notes-keyword]");
-    if (keywordButton) {
-      event.preventDefault();
-      setNotesKeywordFilter(keywordButton.dataset.notesKeyword);
-      await renderNotes();
-      return;
-    }
-
-    if (event.target.closest("[data-clear-keyword]")) {
-      event.preventDefault();
-      setNotesKeywordFilter("");
-      await renderNotes();
-      return;
-    }
-
-    const keywordExportButton = event.target.closest("[data-export-keyword-brief]");
-    if (keywordExportButton) {
-      event.preventDefault();
-      const keyword = keywordExportButton.dataset.exportKeyword;
-      if (!keyword) {
-        showStatus("Choose a keyword before exporting.", "error");
-        return;
-      }
-      const books = await getSavedBooks();
-      const quotes = filterQuotes(getAllQuotes(books), "", keyword);
-      if (!quotes.length) {
-        showStatus("No quotes match that keyword.", "error");
-        return;
-      }
-      const related = getRelatedKeywordStats(quotes, keyword).slice(0, 8);
-      downloadTextFile(`${safeFileName(`keyword-${keyword}`)}.md`, getKeywordBriefMarkdown(keyword, quotes, related));
-      showStatus("Keyword brief exported.");
-      return;
-    }
-
-    if (event.target.closest("[data-export-notebook-md]")) {
-      event.preventDefault();
-      const books = await getSavedBooks();
-      const quotes = getAllQuotes(books);
-      if (!quotes.length) {
-        showStatus("Save quotes before exporting evidence.", "error");
-        return;
-      }
-      downloadTextFile("quotebook-evidence.md", getEvidenceMarkdown("QuoteBook Evidence", quotes));
-      showStatus("Evidence exported.");
-      return;
-    }
-
-    if (event.target.closest("[data-export-notebook-backup]")) {
-      event.preventDefault();
-      const books = await getSavedBooks();
-      if (!books.length) {
-        showStatus("Upload a reading before creating a backup.", "error");
-        return;
-      }
-      downloadTextFile("quotebook-backup.json", getNotebookBackupJson(books), "application/json");
-      showStatus("Notebook backup exported.");
-      return;
-    }
-
-    const projectExportButton = event.target.closest("[data-export-project]");
-    if (projectExportButton) {
-      event.preventDefault();
-      const projects = getProjects();
-      const project = getActiveProject(projects);
-      const quotes = getProjectQuotes(project, getAllQuotes(await getSavedBooks()));
-      if (!project || !quotes.length) {
-        showStatus("Add quotes to a project before exporting.", "error");
-        return;
-      }
-      downloadTextFile(`${safeFileName(project.name)}-evidence.md`, getProjectBriefMarkdown(project, quotes));
-      showStatus("Project evidence exported.");
-      return;
-    }
-
-    const addProjectButton = event.target.closest("[data-add-to-project-quote]");
-    if (addProjectButton) {
-      event.preventDefault();
-      if (!getProjects().length) {
-        showStatus("Create an assignment project first.", "error");
-        return;
-      }
-      const project = addQuoteToProject(addProjectButton.dataset.addToProjectBook, addProjectButton.dataset.addToProjectQuote);
-      if (project) {
-        showStatus(`Added to ${project.name}.`);
-        await renderNotes();
-      }
-      return;
-    }
-
-    const removeProjectButton = event.target.closest("[data-remove-project-quote]");
-    if (removeProjectButton) {
-      event.preventDefault();
-      removeQuoteFromProject(
-        removeProjectButton.dataset.removeProject,
-        removeProjectButton.dataset.removeProjectBook,
-        removeProjectButton.dataset.removeProjectQuote
-      );
-      showStatus("Removed from project.");
-      await renderNotes();
-      return;
-    }
-
-    const reviewButton = event.target.closest("[data-review-quote]");
-    if (reviewButton) {
-      event.preventDefault();
-      const updatedBook = await updateBookQuoteStatus(
-        reviewButton.dataset.reviewBook,
-        reviewButton.dataset.reviewQuote,
-        reviewButton.dataset.reviewStatus
-      );
-      if (updatedBook) {
-        window.dispatchEvent(new CustomEvent("reading-tracker:quote-updated", {
-          detail: { bookId: updatedBook.id, book: updatedBook },
-        }));
-      }
-      showStatus(`Quote marked ${getQuoteStatusLabel(reviewButton.dataset.reviewStatus).toLowerCase()}.`);
-      await refreshCurrentPage();
-      return;
-    }
-
     const deleteButton = event.target.closest("[data-delete-quote]");
     if (deleteButton) {
       event.preventDefault();
@@ -1529,47 +1081,6 @@ function bindNotesTools() {
       showStatus("The quote PDF could not be exported.", "error");
     }
   });
-
-  document.addEventListener("submit", async (event) => {
-    const projectForm = event.target.closest("[data-project-form]");
-    if (!projectForm) return;
-    event.preventDefault();
-    const project = createProject(projectForm.elements.projectName.value);
-    if (!project) {
-      showStatus("Name the assignment project first.", "error");
-      return;
-    }
-    projectForm.reset();
-    showStatus(`Project "${project.name}" created.`);
-    await renderNotes();
-  });
-
-  document.addEventListener("change", async (event) => {
-    const projectSelect = event.target.closest("[data-project-select]");
-    if (!projectSelect) return;
-    setActiveProjectId(projectSelect.value);
-    await renderNotes();
-  });
-}
-
-function bindStudyTools() {
-  document.addEventListener("submit", async (event) => {
-    const dailyGoalForm = event.target.closest("[data-daily-goal-form]");
-    if (dailyGoalForm) {
-      event.preventDefault();
-      saveDailyPageGoal(dailyGoalForm.elements.dailyGoal.value);
-      showStatus("Daily reading goal saved.");
-      await renderStudy();
-      return;
-    }
-
-    const finishGoalForm = event.target.closest("[data-finish-goal-form]");
-    if (!finishGoalForm) return;
-    event.preventDefault();
-    saveFinishGoal(finishGoalForm.dataset.bookId, finishGoalForm.elements.finishDate.value);
-    showStatus("Finish goal saved.");
-    await renderStudy();
-  });
 }
 
 function createBookCard(book) {
@@ -1577,21 +1088,18 @@ function createBookCard(book) {
   const notes = captureCount(book, "notes");
   const title = escapeHtml(book.title);
   const author = book.author ? ` by ${escapeHtml(book.author)}` : "";
-  const demo = isDemoBook(book);
-  const href = demo ? "notes.html" : `reader.html?id=${encodeURIComponent(book.id)}`;
-  const actions = demo
-    ? `<button class="primary-action" type="button" data-upload-pdf>Add your reading</button>`
-    : `
-      <button class="rename-book-button" type="button" data-rename-book="${escapeHtml(book.id)}">Edit details</button>
-      <button class="delete-book-button" type="button" data-delete-book="${escapeHtml(book.id)}">Delete</button>
-    `;
+  const href = `reader.html?id=${encodeURIComponent(book.id)}`;
+  const citedDocs = getBookCitationMap().get(String(book.id)) || [];
+  const citedMarkup = citedDocs.length
+    ? `<div class="cited-in-list" data-cited-in><span class="cited-in-label">Cited in:</span> ${citedDocs.map((d) => `<a class="cited-in-link" href="editor.html?id=${encodeURIComponent(d.documentId)}">${escapeHtml(d.title)}</a>`).join(" ")}</div>`
+    : "";
 
   return `
-    <article class="shelf-book real-book-card ${demo ? "demo-card" : ""}">
+    <article class="shelf-book real-book-card">
       <a class="book-open-link" href="${href}">
         ${createCoverMarkup(book, "large")}
         <div class="shelf-book-body">
-          <span class="status-pill light">${demo ? "Example" : "Reading"}</span>
+          <span class="status-pill light">Reading</span>
           <h2>${title}</h2>
           <p>Page ${book.currentPage} of ${book.totalPages}${author}</p>
           <p class="book-momentum">Last opened ${escapeHtml(formatRelativeDate(getBookLastReadAt(book)))}</p>
@@ -1602,470 +1110,44 @@ function createBookCard(book) {
           </div>
         </div>
       </a>
+      ${citedMarkup}
       <div class="book-card-actions">
-        ${actions}
+        <button class="rename-book-button" type="button" data-rename-book="${escapeHtml(book.id)}">Edit details</button>
+        <button class="delete-book-button" type="button" data-delete-book="${escapeHtml(book.id)}">Delete</button>
       </div>
     </article>
   `;
-}
-
-function createDashboardBook(book) {
-  const percent = progressPercent(book);
-  const notes = captureCount(book, "notes");
-  const title = escapeHtml(book.title);
-  const href = `reader.html?id=${encodeURIComponent(book.id)}`;
-
-  return `
-    <article class="book-card book-card-expanded">
-      <div class="book-row">
-        ${createCoverMarkup(book)}
-        <div class="book-info">
-          <h3><a href="${href}">${title}</a></h3>
-          <p>${book.author ? `${escapeHtml(book.author)} &middot; ` : ""}Page ${escapeHtml(book.currentPage)} of ${escapeHtml(book.totalPages)}</p>
-          <div class="mini-track" aria-hidden="true"><span style="width: ${percent}%"></span></div>
-          <div class="book-detail"><span>${percent}% read</span><span>${pluralize(notes, "quote")}</span><span>${escapeHtml(formatRelativeDate(getBookLastReadAt(book)))}</span></div>
-        </div>
-        <a class="book-resume" href="${href}" aria-label="Continue reading ${title}">↗</a>
-      </div>
-    </article>
-  `;
-}
-
-function createNotesBookCard(book) {
-  const percent = progressPercent(book);
-  const quotes = captureCount(book, "notes");
-  const title = escapeHtml(book.title);
-  const author = book.author ? ` by ${escapeHtml(book.author)}` : "";
-  const demo = isDemoBook(book);
-  const href = demo ? "notes.html" : `quotes.html?id=${encodeURIComponent(book.id)}`;
-
-  return `
-    <article class="book-notebook notes-book-card ${demo ? "demo-card" : ""}">
-      <a class="notes-book-link" href="${href}">
-        <div class="book-notebook-header">
-          ${createCoverMarkup(book)}
-          <div>
-            <span class="note-type">${demo ? "Example" : "Reading"}</span>
-            <h2>${title}</h2>
-            <p>Page ${book.currentPage} of ${book.totalPages}${author}</p>
-          </div>
-        </div>
-        <div class="mini-track" aria-hidden="true"><span style="width: ${percent}%"></span></div>
-        <div class="notes-book-meta">
-          <span>${pluralize(quotes, "quote")}</span>
-        </div>
-      </a>
-    </article>
-  `;
-}
-
-function getQuoteStatusLabel(status) {
-  if (status === "mastered") return "Mastered";
-  if (status === "learning") return "Learning";
-  return "New";
 }
 
 function createQuoteCard(note, options = {}) {
   const noteText = normalizeCaptureText(note.note || "");
   const page = getNotePage(note.page);
   const tags = normalizeTags(note.tags || []);
-  const demo = options.demo || String(options.bookId || "") === DEMO_BOOK_ID;
   const deleteButton = options.canDelete && note.id
     ? `<button class="quote-delete-button" type="button" data-delete-quote="${escapeHtml(note.id)}" data-delete-quote-book="${escapeHtml(options.bookId || "")}">Delete</button>`
     : "";
-  const openButton = options.bookId && !options.canDelete && !demo
+  const openButton = options.bookId && !options.canDelete
     ? `<a class="ghost-action link-action quote-open-action" href="reader.html?id=${encodeURIComponent(options.bookId)}&page=${encodeURIComponent(page)}&mode=quotes">Open page</a>`
     : "";
-  const projectButton = options.bookId && note.id && !demo
+  const editButton = options.bookId && note.id
     ? `<button class="ghost-action quote-open-action" type="button" data-edit-quote-key="pdf:${escapeHtml(options.bookId)}:${escapeHtml(note.id)}">Edit</button>`
     : "";
+  const refs = options.bookId && note.id ? (getCitationIndex().get(`pdf:${options.bookId}:${note.id}`) || []) : [];
+  const citedInMarkup = refs.length
+    ? `<div class="cited-in-list" data-cited-in><span class="cited-in-label">Cited in:</span> ${refs.map((r) => `<a class="cited-in-link" href="editor.html?id=${encodeURIComponent(r.documentId)}">${escapeHtml(r.title)}</a>`).join(" ")}</div>`
+    : "";
   return `
-    <article class="embedded-note quote-card ${demo ? "demo-card" : ""}" data-quote-card>
+    <article class="embedded-note quote-card" data-quote-card data-quote-id="${escapeHtml(note.id || "")}">
       <div class="quote-card-topline">
-        <span>${demo ? "Example" : `Page ${escapeHtml(page)}`} &middot; ${formatDate(note.createdAt)}</span>
+        <span>Page ${escapeHtml(page)} &middot; ${formatDate(note.createdAt)}</span>
         ${deleteButton}
         ${openButton}
-        ${projectButton}
+        ${editButton}
       </div>
       <p>${escapeHtml(note.quote || "")}</p>
       ${noteText ? `<small>${escapeHtml(noteText)}</small>` : ""}
+      ${citedInMarkup}
       ${createKeywordTagList(tags, { links: Boolean(options.bookId && !options.canDelete) })}
-    </article>
-  `;
-}
-
-function createGlobalQuoteCard(quote) {
-  const noteText = normalizeCaptureText(quote.note || "");
-  const page = getNotePage(quote.page);
-  const tags = normalizeTags(quote.tags || []);
-  const demo = quote.isDemo || String(quote.bookId || "") === DEMO_BOOK_ID;
-  return `
-    <article class="global-quote-card ${demo ? "demo-card" : ""}">
-      <div class="quote-card-topline">
-        <span>${demo ? "Example" : escapeHtml(quote.bookTitle || "Untitled book")} &middot; Page ${escapeHtml(page)}</span>
-        ${demo ? "" : `<a class="ghost-action link-action quote-open-action" href="reader.html?id=${encodeURIComponent(quote.bookId)}&page=${encodeURIComponent(page)}&mode=quotes">Open page</a>`}
-        ${demo ? "" : `<button class="ghost-action quote-open-action" type="button" data-add-to-project-book="${escapeHtml(quote.bookId)}" data-add-to-project-quote="${escapeHtml(quote.id)}">Add to project</button>`}
-      </div>
-      <p>${escapeHtml(quote.quote || "")}</p>
-      ${noteText ? `<small>${escapeHtml(noteText)}</small>` : ""}
-      ${createKeywordTagList(tags, { buttons: true })}
-    </article>
-  `;
-}
-
-function createKeywordBrief(keyword, quotes) {
-  if (!keyword) return "";
-  const related = getRelatedKeywordStats(quotes, keyword).slice(0, 8);
-  return `
-    <article class="keyword-brief-card">
-      <div>
-        <span class="note-type">Keyword brief</span>
-        <h3>#${escapeHtml(keyword)}</h3>
-        <p>${escapeHtml(pluralize(quotes.length, "quote"))} across ${escapeHtml(pluralize(new Set(quotes.map((quote) => quote.bookId)).size, "book"))}.</p>
-      </div>
-      <div class="related-keywords">
-        ${related.length ? related.map((entry) => createKeywordChip(entry.tag, entry.count, { small: true })).join("") : "<span>No related keywords yet.</span>"}
-      </div>
-      <button class="ghost-action" type="button" data-clear-keyword>Clear keyword</button>
-    </article>
-  `;
-}
-
-function createProjectWorkspace(quotes, hasRealBooks) {
-  const projects = getProjects();
-  const activeProject = getActiveProject(projects);
-  const projectQuotes = getProjectQuotes(activeProject, quotes);
-  const projectOptions = projects.map((project) => `
-    <option value="${escapeHtml(project.id)}" ${activeProject?.id === project.id ? "selected" : ""}>${escapeHtml(project.name)}</option>
-  `).join("");
-
-  return `
-    <div class="section-header compact">
-      <div>
-        <p class="eyebrow">Assignments</p>
-        <h2>Project evidence</h2>
-      </div>
-      <button class="ghost-action" type="button" data-export-project ${!activeProject || !projectQuotes.length ? "disabled" : ""}>Export project</button>
-    </div>
-    <form class="project-form" data-project-form>
-      <label class="field-label">
-        <span>New project</span>
-        <input class="field-input" name="projectName" type="text" placeholder="An essay, an exam, a seminar…">
-      </label>
-      <button class="primary-action" type="submit">Create</button>
-    </form>
-    ${projects.length ? `
-      <label class="field-label project-select-label">
-        <span>Active project</span>
-        <select class="field-input" data-project-select>
-          ${projectOptions}
-        </select>
-      </label>
-    ` : ""}
-    <div class="project-help">
-      ${hasRealBooks
-        ? "Add quotes from search results to build an evidence brief for one assignment."
-        : "Example quotes show the workflow. Upload a class reading to build your own project."}
-    </div>
-    <div class="project-quote-list">
-      ${activeProject
-        ? projectQuotes.length
-          ? projectQuotes.map((quote) => `
-            <article class="project-quote-card">
-              <div class="quote-card-topline">
-                <span>${escapeHtml(quote.bookTitle || "Untitled reading")} &middot; Page ${escapeHtml(getNotePage(quote.page))}</span>
-                <button class="quote-delete-button" type="button" data-remove-project="${escapeHtml(activeProject.id)}" data-remove-project-book="${escapeHtml(quote.bookId)}" data-remove-project-quote="${escapeHtml(quote.id)}">Remove</button>
-              </div>
-              <p>${escapeHtml(truncateEnd(quote.quote || "", 120))}</p>
-            </article>
-          `).join("")
-          : `<div class="empty-library compact-empty"><strong>No project quotes yet</strong><p>Add evidence from the quote search results.</p></div>`
-        : `<div class="empty-library compact-empty"><strong>No project yet</strong><p>Create one for an essay, exam, or discussion.</p></div>`}
-    </div>
-  `;
-}
-
-function getBookCaptureCounts(books) {
-  return books.reduce(
-    (totals, book) => {
-      totals.pages += book.currentPage || 0;
-      totals.notes += captureCount(book, "notes");
-      return totals;
-    },
-    { pages: 0, notes: 0 }
-  );
-}
-
-async function getDashboardStats(books) {
-  try {
-    return await getBackendStats();
-  } catch (error) {
-    console.warn("Backend stats unavailable, using loaded books", error);
-  }
-
-  const totals = getBookCaptureCounts(books);
-  return {
-    books: books.length,
-    pagesRead: totals.pages,
-    quotes: totals.notes,
-  };
-}
-
-function renderDashboardHero(books) {
-  const title = document.querySelector("[data-hero-title]");
-  if (!title) return;
-
-  const status = document.querySelector("[data-hero-status]");
-  const meta = document.querySelector("[data-hero-meta]");
-  const link = document.querySelector("[data-hero-link]");
-  const footnote = document.querySelector("[data-hero-footnote]");
-  const latest = books[0];
-
-  if (!latest) {
-    status.textContent = "Your next chapter";
-    title.innerHTML = "A good place<br>to leave a bookmark.";
-    meta.textContent = "Add a PDF to your shelf. Save the passages that stay with you, and make room for your own thoughts.";
-    if (link) {
-      link.href = "shelf.html";
-      link.dataset.uploadPdf = "";
-      link.innerHTML = 'Add your first reading <span aria-hidden="true">↗</span>';
-    }
-    if (footnote) footnote.textContent = "PDFs, with your notes alongside.";
-    return;
-  }
-
-  status.textContent = "Right where you left off";
-  title.textContent = latest.title;
-  meta.textContent = `${latest.author ? `By ${latest.author} · ` : ""}Page ${latest.currentPage} of ${latest.totalPages}`;
-  if (link) {
-    delete link.dataset.uploadPdf;
-    link.href = `reader.html?id=${encodeURIComponent(latest.id)}`;
-    link.innerHTML = 'Continue reading <span aria-hidden="true">↗</span>';
-  }
-  if (footnote) footnote.textContent = `${progressPercent(latest)}% read · ${pluralize(captureCount(latest, "notes"), "quote")} kept`;
-}
-
-function renderDashboardStats(stats) {
-  const bookCount = document.querySelector("[data-stat-books]");
-  const pageCount = document.querySelector("[data-stat-pages]");
-  const quoteCount = document.querySelector("[data-stat-quotes]");
-
-  if (bookCount) bookCount.textContent = String(stats.books || 0);
-  if (pageCount) pageCount.textContent = String(stats.pagesRead || 0);
-  if (quoteCount) quoteCount.textContent = String(stats.quotes || 0);
-}
-
-function getAllQuotes(books) {
-  return books.flatMap((book) => {
-    const notes = Array.isArray(book.notes) ? book.notes : [];
-    return notes.map((note) => ({
-      ...note,
-      bookId: book.id,
-      bookTitle: book.title,
-      bookAuthor: book.author || "",
-      isDemo: isDemoBook(book),
-    }));
-  }).sort((first, second) => new Date(second.createdAt || 0) - new Date(first.createdAt || 0));
-}
-
-function renderRecentQuotes(books) {
-  const container = document.querySelector("[data-recent-quotes]");
-  if (!container) return;
-  const panel = container.closest(".insight-panel");
-
-  const quotes = getAllQuotes(books).slice(0, 3);
-  if (!quotes.length) {
-    if (panel) panel.hidden = false;
-    container.innerHTML = `<div class="quote-placeholder"><span aria-hidden="true">“</span><p>The next sentence that makes you pause belongs here.</p><small>Select a passage as you read to save it with a note of your own.</small></div>`;
-    return;
-  }
-
-  if (panel) panel.hidden = false;
-  container.innerHTML = quotes.map((quote) => `
-    <a class="quote-card-link" href="${quote.isDemo ? "notes.html" : `reader.html?id=${encodeURIComponent(quote.bookId)}&page=${encodeURIComponent(getNotePage(quote.page))}&mode=quotes`}">
-      <article class="embedded-note quote-card ${quote.isDemo ? "demo-card" : ""}">
-        <span>${quote.isDemo ? "Example" : escapeHtml(quote.bookTitle)} &middot; Page ${escapeHtml(getNotePage(quote.page))}</span>
-        <p>${escapeHtml(truncateEnd(quote.quote || "", 180))}</p>
-        ${quote.note ? `<small>${escapeHtml(truncateEnd(quote.note))}</small>` : ""}
-      </article>
-    </a>
-  `).join("");
-}
-
-function getBookActivity(book) {
-  const activity = Array.isArray(book.readingActivity) ? book.readingActivity : [];
-  const normalized = activity
-    .map(normalizeReadingActivityEntry)
-    .filter((entry) => entry.date);
-  const activityDates = new Set(normalized.map((entry) => entry.date));
-
-  getReadingDates(book).forEach((date) => {
-    if (!activityDates.has(date)) {
-      normalized.push({ date, secondsRead: 0, pagesRead: 0, quotesSaved: 0 });
-    }
-  });
-
-  return normalized.sort((first, second) => first.date.localeCompare(second.date));
-}
-
-function getDailyStudyRows(books, days = 7) {
-  const today = todayKey();
-  const start = addDays(today, -(days - 1));
-  const dates = Array.from({ length: days }, (_, index) => addDays(start, index));
-  return getStudyRowsForDates(books, dates);
-}
-
-function getStudyRowsForDates(books, dates) {
-  const rows = new Map();
-  dates.forEach((date) => {
-    rows.set(date, { date, secondsRead: 0, pagesRead: 0, quotesSaved: 0, books: new Set() });
-  });
-
-  books.forEach((book) => {
-    getBookActivity(book).forEach((entry) => {
-      if (!rows.has(entry.date)) return;
-      const row = rows.get(entry.date);
-      row.secondsRead += entry.secondsRead;
-      row.pagesRead += entry.pagesRead;
-      row.quotesSaved += entry.quotesSaved;
-      if (entry.secondsRead || entry.pagesRead || entry.quotesSaved) row.books.add(book.title);
-    });
-  });
-
-  return Array.from(rows.values()).map((row) => ({
-    ...row,
-    books: Array.from(row.books),
-  }));
-}
-
-function formatReadingTime(seconds) {
-  const totalMinutes = Math.floor(Number(seconds || 0) / 60);
-  if (totalMinutes < 1) return seconds ? "<1 min" : "0 min";
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (!hours) return `${minutes} min`;
-  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
-}
-
-function formatShortDate(dateKey) {
-  const date = new Date(`${dateKey}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return dateKey;
-  return new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric" }).format(date);
-}
-
-function formatWeekday(dateKey) {
-  const date = new Date(`${dateKey}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return dateKey;
-  return new Intl.DateTimeFormat("en", { weekday: "long" }).format(date);
-}
-
-function formatMonthDay(dateKey) {
-  const date = new Date(`${dateKey}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return dateKey;
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(date);
-}
-
-function getTodayStudyStats(books) {
-  const today = todayKey();
-  return getDailyStudyRows(books, 1).find((row) => row.date === today) || {
-    date: today,
-    secondsRead: 0,
-    pagesRead: 0,
-    quotesSaved: 0,
-    books: [],
-  };
-}
-
-function getFinishGoalPlan(book, finishGoals) {
-  const finishDate = finishGoals[String(book.id)] || "";
-  const remainingPages = Math.max(Number(book.totalPages || 0) - Number(book.currentPage || 1), 0);
-  if (!finishDate) {
-    return { finishDate: "", remainingPages, daysLeft: null, pagesPerDay: null, message: "Set a finish date to calculate pace." };
-  }
-
-  const today = new Date(`${todayKey()}T00:00:00`);
-  const deadline = new Date(`${finishDate}T00:00:00`);
-  const daysLeft = Math.max(Math.ceil((deadline - today) / 86400000) + 1, 1);
-  const pagesPerDay = remainingPages ? Math.ceil(remainingPages / daysLeft) : 0;
-  const message = remainingPages
-    ? `${pagesPerDay} pages/day to finish by ${formatShortDate(finishDate)}`
-    : "Finished already.";
-  return { finishDate, remainingPages, daysLeft, pagesPerDay, message };
-}
-
-function getNextStudyBook(books) {
-  return books
-    .filter((book) => Number(book.currentPage || 1) < Number(book.totalPages || 1))
-    .sort((first, second) => new Date(getBookLastReadAt(second) || 0) - new Date(getBookLastReadAt(first) || 0))[0]
-    || books[0]
-    || null;
-}
-
-function createNextBookCard(book, finishGoals) {
-  if (!book) {
-    return `
-      <article class="next-book-card empty">
-        <div>
-          <span class="note-type">Start</span>
-          <h3>No reading yet</h3>
-          <p>Upload a class PDF to build a reading plan.</p>
-        </div>
-        <button class="primary-action" type="button" data-upload-pdf>Add a reading</button>
-      </article>
-    `;
-  }
-
-  const plan = getFinishGoalPlan(book, finishGoals);
-  const remainingPages = Math.max(Number(book.totalPages || 0) - Number(book.currentPage || 1), 0);
-  return `
-    <article class="next-book-card">
-      ${createCoverMarkup(book)}
-      <div>
-        <span class="note-type">Continue</span>
-        <h3>${escapeHtml(book.title)}</h3>
-        <p>Page ${escapeHtml(book.currentPage || 1)} of ${escapeHtml(book.totalPages || 1)} &middot; ${escapeHtml(pluralize(remainingPages, "page"))} left</p>
-        <small>${escapeHtml(plan.finishDate ? plan.message : "Continue from your most recent unfinished reading.")}</small>
-      </div>
-      <a class="primary-action link-action" href="reader.html?id=${encodeURIComponent(book.id)}">Continue reading</a>
-    </article>
-  `;
-}
-
-function createActivityBar(row, maxSeconds, dailyGoal) {
-  const timeHeight = Math.min((row.secondsRead / Math.max(maxSeconds, 1)) * 100, 100);
-  const reachedGoal = row.pagesRead >= dailyGoal && dailyGoal > 0;
-  const isToday = row.date === todayKey();
-  return `
-    <article class="activity-bar-row ${reachedGoal ? "goal-reached" : ""} ${isToday ? "today" : ""}">
-      <div class="activity-bar-label">
-        <strong>${escapeHtml(isToday ? "Today" : formatWeekday(row.date))}</strong>
-        <span>${escapeHtml(formatMonthDay(row.date))}</span>
-      </div>
-      <div class="activity-bar-content">
-        <div class="activity-bar-track" aria-label="${escapeHtml(`${formatShortDate(row.date)}: ${formatReadingTime(row.secondsRead)} reading time`)}">
-          <span class="activity-bar-fill" style="height: ${timeHeight}%"></span>
-          <b class="activity-bar-value">${escapeHtml(formatReadingTime(row.secondsRead))}</b>
-        </div>
-        ${reachedGoal ? "<strong class=\"activity-bar-goal\">Goal reached</strong>" : ""}
-      </div>
-    </article>
-  `;
-}
-
-function createBookGoalRow(book, finishGoals) {
-  const plan = getFinishGoalPlan(book, finishGoals);
-  return `
-    <article class="book-goal-row">
-      ${createCoverMarkup(book)}
-      <div>
-        <h3>${escapeHtml(book.title)}</h3>
-        <p>Page ${escapeHtml(book.currentPage || 1)} of ${escapeHtml(book.totalPages || 1)} &middot; ${escapeHtml(pluralize(plan.remainingPages, "page"))} left</p>
-        <span>${escapeHtml(plan.message)}</span>
-      </div>
-      <form class="goal-date-form" data-finish-goal-form data-book-id="${escapeHtml(book.id)}">
-        <input type="date" name="finishDate" value="${escapeHtml(plan.finishDate)}" min="${escapeHtml(todayKey())}" aria-label="Finish date for ${escapeHtml(book.title)}">
-        <button class="ghost-action" type="submit">Set</button>
-      </form>
     </article>
   `;
 }
@@ -2080,96 +1162,6 @@ function downloadTextFile(fileName, text, type = "text/markdown") {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
-}
-
-async function renderStudy(loadedBooks) {
-  const goalSlot = document.querySelector("[data-study-goal]");
-  const activitySlot = document.querySelector("[data-study-activity]");
-  const bookPanel = document.querySelector("[data-study-book-panel]");
-  const booksSlot = document.querySelector("[data-study-book-goals]");
-  if (!goalSlot || !activitySlot || !bookPanel || !booksSlot) return;
-
-  const books = loadedBooks || (await getSavedBooks());
-  const dailyGoal = getDailyPageGoal();
-  const finishGoals = getFinishGoals();
-  const today = getTodayStudyStats(books);
-  const weekRows = getDailyStudyRows(books, 7);
-  const weekTotals = weekRows.reduce(
-    (total, row) => ({
-      secondsRead: total.secondsRead + row.secondsRead,
-      pagesRead: total.pagesRead + row.pagesRead,
-      quotesSaved: total.quotesSaved + row.quotesSaved,
-    }),
-    { secondsRead: 0, pagesRead: 0, quotesSaved: 0 }
-  );
-  const remainingToday = Math.max(dailyGoal - today.pagesRead, 0);
-  const goalPercent = Math.min(Math.round((today.pagesRead / Math.max(dailyGoal, 1)) * 100), 100);
-  const maxSeconds = Math.max(...weekRows.map((row) => row.secondsRead), 1);
-  const nextBook = getNextStudyBook(books);
-
-  goalSlot.innerHTML = `
-    <div class="section-header compact">
-      <div>
-        <p class="eyebrow">Today</p>
-        <h2>${remainingToday ? `${remainingToday} pages left today` : "Goal complete"}</h2>
-      </div>
-      <form class="goal-form" data-daily-goal-form>
-        <label>
-          <span>Pages/day</span>
-          <input type="number" name="dailyGoal" min="1" max="999" value="${dailyGoal}">
-        </label>
-        <button class="primary-action" type="submit">Save</button>
-      </form>
-    </div>
-    <div class="today-metrics" role="group" aria-label="Today's reading metrics">
-      <div><span>Time</span><strong>${escapeHtml(formatReadingTime(today.secondsRead))}</strong></div>
-      <div><span>Pages</span><strong>${escapeHtml(String(today.pagesRead))}</strong></div>
-      <div><span>Quotes</span><strong>${escapeHtml(String(today.quotesSaved))}</strong></div>
-    </div>
-    <div class="goal-progress">
-      <div class="goal-progress-topline">
-        <strong>${today.pagesRead} / ${dailyGoal} pages</strong>
-        <span>${goalPercent}%</span>
-      </div>
-      <div class="activity-meter large" aria-hidden="true"><span style="width: ${goalPercent}%"></span></div>
-    </div>
-    ${createNextBookCard(nextBook, finishGoals)}
-  `;
-
-  activitySlot.innerHTML = `
-    <div class="section-header compact">
-      <div>
-        <p class="eyebrow">Recent 7 days</p>
-        <h2>Reading time</h2>
-      </div>
-      <div class="activity-summary">
-        <b>${weekTotals.pagesRead}</b>
-        <span>pages</span>
-        <b>${formatReadingTime(weekTotals.secondsRead)}</b>
-        <span>read</span>
-        <b>${weekTotals.quotesSaved}</b>
-        <span>quotes</span>
-      </div>
-    </div>
-    <div class="activity-bar-list">${weekRows.map((row) => createActivityBar(row, maxSeconds, dailyGoal)).join("")}</div>
-  `;
-
-  if (!books.length) {
-    activitySlot.hidden = true;
-    bookPanel.hidden = true;
-    fitSidebarText();
-    return;
-  }
-
-  activitySlot.hidden = false;
-  bookPanel.hidden = false;
-  booksSlot.innerHTML = books.map((book) => createBookGoalRow(book, finishGoals)).join("");
-
-  fitSidebarText();
-}
-
-function safeFileName(value) {
-  return formatTitle(value || "book").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "book";
 }
 
 function addPdfLines(doc, lines, state, options = {}) {
@@ -2240,7 +1232,7 @@ async function exportBookQuotesPdf(book) {
     if (index < notes.length - 1) state.y += 14;
   });
 
-  doc.save(`${safeFileName(book.title)}-quotes.pdf`);
+  doc.save(`${safeFileName(book.title, "book")}-quotes.pdf`);
 }
 
 function fitSidebarText() {
@@ -2268,132 +1260,15 @@ async function renderShelf(loadedBooks) {
   const grid = document.querySelector("[data-book-grid]");
   if (!grid) return;
 
-  let books = [];
   try {
-    books = loadedBooks || (await getSavedBooks());
+    cachedShelfBooks = loadedBooks || (await getSavedBooks());
   } catch (error) {
     console.error(error);
     renderEmptyState(grid, "The shelf could not load. Refresh the page or restart the server with make run.");
     return;
   }
 
-  if (!books.length) {
-    grid.innerHTML = `<div class="empty-library"><strong>Room for your first reading.</strong><p>Add a PDF and we’ll keep your place, your quotes, and your notes together.</p><button class="primary-action" type="button" data-upload-pdf>Add a reading</button><br><a class="text-link" href="notes.html">Open your quote library <span aria-hidden="true">↗</span></a></div>`;
-    fitSidebarText();
-    return;
-  }
-
-  const query = getShelfSearchQuery();
-  const visibleBooks = sortShelfBooks(
-    books.filter((book) => matchesShelfSearch(book, query)),
-    getActiveShelfSort()
-  );
-  if (!visibleBooks.length) {
-    renderEmptyState(grid, "No books match your search yet.", "No matching books");
-    fitSidebarText();
-    return;
-  }
-
-  grid.innerHTML = visibleBooks.map(createBookCard).join("");
-  fitSidebarText();
-}
-
-async function renderDashboard(loadedBooks) {
-  const list = document.querySelector("[data-dashboard-books]");
-  if (!list) return;
-
-  const books = loadedBooks || (await getSavedBooks());
-  const stats = await getDashboardStats(books);
-  renderDashboardHero(books);
-  renderRecentQuotes(books);
-  if (!books.length) {
-    list.innerHTML = `<div class="library-empty"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v15c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zM12 6v15"/></svg><div><h3>Your shelf starts here.</h3><p>A class reading, an essay, a book you’ve been meaning to finish. Add a PDF to make it yours.</p><a class="text-link" href="notes.html">Take a look at example notes <span aria-hidden="true">↗</span></a></div></div>`;
-  } else {
-    list.innerHTML = books.slice(0, 4).map(createDashboardBook).join("");
-  }
-
-  renderDashboardStats(stats);
-  fitSidebarText();
-}
-
-async function renderNotes(loadedBooks) {
-  const notesColumn = document.querySelector("[data-real-notes]");
-  if (!notesColumn) return;
-
-  const search = document.querySelector("[data-notes-search]");
-  const keywordSlot = document.querySelector("[data-top-keywords]");
-  const briefSlot = document.querySelector("[data-keyword-brief]");
-  const globalQuotes = document.querySelector("[data-global-quotes]");
-  const exportButton = document.querySelector("[data-export-keyword-brief]");
-  const projectWorkspace = document.querySelector("[data-project-workspace]");
-  const booksSection = notesColumn.closest(".notes-books-section");
-  const saved = loadedBooks || (await getSavedBooks());
-  const displayBooks = getDisplayBooks(saved);
-  const quotes = getAllQuotes(displayBooks);
-  const keywordStats = getKeywordStats(quotes);
-  const selectedKeyword = getNotesKeywordFilter();
-  const hasRealBooks = saved.length > 0;
-
-  if (booksSection) booksSection.hidden = false;
-  notesColumn.innerHTML = displayBooks.map(createNotesBookCard).join("");
-  if (projectWorkspace) projectWorkspace.innerHTML = createProjectWorkspace(getAllQuotes(saved), hasRealBooks);
-
-  if (!search || !keywordSlot || !briefSlot || !globalQuotes) {
-    fitSidebarText();
-    return;
-  }
-
-  search.disabled = !quotes.length;
-
-  const renderQuoteWorkspace = () => {
-    const query = search.value;
-    const filtered = filterQuotes(quotes, query, selectedKeyword);
-    const showingFocusedResults = Boolean(selectedKeyword || normalizeCaptureText(query));
-    const visibleQuotes = showingFocusedResults ? filtered : quotes.slice(0, 8);
-    const activeKeyword = selectedKeyword.toLowerCase();
-
-    keywordSlot.innerHTML = keywordStats.length
-      ? `
-          <button class="keyword-chip ${selectedKeyword ? "" : "active"}" type="button" data-clear-keyword>
-            <span>All keywords</span>
-            <strong>${escapeHtml(String(quotes.length))}</strong>
-          </button>
-          ${keywordStats.slice(0, 14).map((entry) => createKeywordChip(entry.tag, entry.count, {
-            active: entry.tag.toLowerCase() === activeKeyword,
-          })).join("")}
-        `
-      : "<span class=\"keyword-empty-message\">Add keywords in the reader to build this notebook.</span>";
-
-    briefSlot.innerHTML = selectedKeyword ? createKeywordBrief(selectedKeyword, filtered) : "";
-    if (exportButton) {
-      exportButton.hidden = !selectedKeyword || !filtered.length;
-      exportButton.dataset.exportKeyword = selectedKeyword;
-    }
-
-    if (!quotes.length) {
-      renderEmptyState(globalQuotes, "Save passages in the reader to make them searchable here.", "No quotes yet");
-    } else if (!visibleQuotes.length) {
-      renderEmptyState(globalQuotes, "No quotes match that search.", "No matches");
-    } else {
-      const title = selectedKeyword
-        ? `Quotes tagged #${selectedKeyword}`
-        : showingFocusedResults
-          ? "Matching quotes"
-          : "Recent quotes";
-      globalQuotes.innerHTML = `
-        <div class="global-quote-heading">
-          <h3>${escapeHtml(title)}</h3>
-          <span>${escapeHtml(pluralize(filtered.length, "quote"))}</span>
-        </div>
-        ${visibleQuotes.map(createGlobalQuoteCard).join("")}
-      `;
-    }
-  };
-
-  search.oninput = renderQuoteWorkspace;
-  renderQuoteWorkspace();
-
-  fitSidebarText();
+  renderShelfFromCache();
 }
 
 async function renderQuotesPage() {
@@ -2518,6 +1393,34 @@ async function renderReader() {
     return;
   }
 
+  if (!book.pdfBlob && !book.pdfUrl) {
+    document.querySelector("#readerTitle").textContent = book.title;
+    document.querySelector("#readerSidebarTitle").textContent = book.title;
+    document.querySelector("#readerSidebarMeta").textContent = `${book.author ? `By ${book.author}. ` : ""}PDF file not attached`;
+    document.querySelector("#textLayerStatus").textContent = "This book was restored from metadata backup without its PDF file.";
+    canvas.hidden = true;
+    message.hidden = false;
+    message.innerHTML = `<strong>PDF file missing</strong><br>Your saved quotes remain intact and citable. <button class="primary-action" type="button" data-reattach-pdf>Re-attach PDF</button>`;
+    const reattachInput = document.createElement("input");
+    reattachInput.type = "file";
+    reattachInput.accept = "application/pdf";
+    reattachInput.hidden = true;
+    document.body.append(reattachInput);
+    message.querySelector("[data-reattach-pdf]")?.addEventListener("click", () => reattachInput.click());
+    reattachInput.addEventListener("change", async () => {
+      const file = reattachInput.files?.[0];
+      if (!file) return;
+      try {
+        showStatus("Re-attaching PDF...");
+        await reattachBookPdf(book, file);
+        window.location.reload();
+      } catch (err) {
+        showStatus(err.message || "Could not re-attach PDF.", "error");
+      }
+    });
+    return;
+  }
+
   let pdfjs;
   let pdf;
   try {
@@ -2541,7 +1444,6 @@ async function renderReader() {
   const title = document.querySelector("#readerTitle");
   const sidebarTitle = document.querySelector("#readerSidebarTitle");
   const sidebarMeta = document.querySelector("#readerSidebarMeta");
-  const pageStatus = document.querySelector("#pageStatus");
   const pageJumpInput = document.querySelector("#pageJumpInput");
   const pageTotal = document.querySelector("#pageTotal");
   const progressStatus = document.querySelector("#progressStatus");
@@ -2560,14 +1462,35 @@ async function renderReader() {
   const pageQuotesPanel = document.querySelector("[data-page-quotes-panel]");
   const pageQuotesList = document.querySelector("[data-reader-page-quotes]");
   const textLayer = document.querySelector("#textLayer");
+  const highlightLayer = document.querySelector("#pdfHighlightLayer");
   const textLayerStatus = document.querySelector("#textLayerStatus");
   const saveSelectedQuote = document.querySelector("#saveSelectedQuote");
+  const readerSearchInput = document.querySelector("[data-reader-search]");
+  const readerSearchBtn = document.querySelector("[data-reader-search-btn]");
+  const readerSearchResults = document.querySelector("[data-reader-search-results]");
+  const toggleCompareBtn = document.querySelector("[data-toggle-compare]");
+  const comparePane = document.querySelector("[data-compare-pane]");
+  const compareSourceSelect = document.querySelector("[data-compare-source]");
+  const compareCloseBtn = document.querySelector("[data-close-compare]");
+  const comparePdfNav = document.querySelector("[data-compare-pdf-nav]");
+  const comparePrevBtn = document.querySelector("[data-compare-prev]");
+  const compareNextBtn = document.querySelector("[data-compare-next]");
+  const comparePageLabel = document.querySelector("[data-compare-page-label]");
+  const compareStage = document.querySelector("[data-compare-stage]");
+  const compareCanvas = document.querySelector("[data-compare-canvas]");
+  const compareTextLayer = document.querySelector("[data-compare-text-layer]");
+  const compareSynthesisList = document.querySelector("[data-compare-synthesis]");
+  const readerWorkspace = document.querySelector(".reader-workspace");
   const context = canvas.getContext("2d");
   const pdfFrame = canvas.parentElement;
   const pdfStage = canvas.closest(".pdf-stage");
   let zoomLevel = 1;
   let lastPinchDistance = null;
   let currentSelectedQuote = "";
+  let currentSelectedAnchor = null;
+  let activeSearchHighlight = "";
+  let focusedQuoteId = "";
+  let compareState = { open: false, pdf: null, book: null, page: 1 };
   let renderedPageSize = { width: 0, height: 0 };
   let lastReadingTick = document.visibilityState === "visible" ? Date.now() : null;
   let pendingReadingSeconds = 0;
@@ -2638,6 +1561,39 @@ async function renderReader() {
       bookId: book.id,
       canDelete: true,
     })).join("");
+    if (focusedQuoteId) {
+      const card = pageQuotesList.querySelector(`[data-quote-id="${CSS.escape(focusedQuoteId)}"]`);
+      if (card) {
+        card.classList.add("is-focused");
+        card.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
+  function renderPageHighlights() {
+    if (!highlightLayer) return;
+    const width = renderedPageSize.width || canvas.clientWidth || canvas.width;
+    const height = renderedPageSize.height || canvas.clientHeight || canvas.height;
+    const notes = Array.isArray(book.notes) ? book.notes : [];
+    const pageNotes = notes.filter((note) => getNotePage(note.page) === currentPage);
+    const anchorItems = [];
+    for (const note of pageNotes) {
+      const rects = (note.anchor?.rects || []).filter((r) => Number(r.page || currentPage) === currentPage);
+      if (rects.length) {
+        anchorItems.push({
+          quoteId: String(note.id || ""),
+          quote: note.quote || "",
+          color: book.color || "cover-teal",
+          rects,
+        });
+      } else if (note.anchor?.textQuote?.exact) {
+        highlightMatchingTextInLayer(textLayer, note.anchor.textQuote.exact, book.color || "cover-teal");
+      }
+    }
+    renderAnchorOverlays(highlightLayer, anchorItems, width, height, (item) => {
+      focusedQuoteId = item.quoteId;
+      setReaderMode("quotes");
+    });
   }
 
   function refreshKeywordTools() {
@@ -2659,6 +1615,7 @@ async function renderReader() {
       book.notes = book.notes.filter((note) => String(note.id) !== String(quoteId));
     }
     renderPageQuotes();
+    renderPageHighlights();
   });
 
   window.addEventListener("reading-tracker:quote-updated", (event) => {
@@ -2668,6 +1625,7 @@ async function renderReader() {
       book.notes = updatedBook.notes;
     }
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
   });
 
@@ -2723,6 +1681,8 @@ async function renderReader() {
     pdfFrame.style.width = `${width}px`;
     pdfFrame.style.height = `${height}px`;
     currentSelectedQuote = "";
+    currentSelectedAnchor = null;
+    if (highlightLayer) highlightLayer.innerHTML = "";
     saveSelectedQuote.hidden = true;
   }
 
@@ -2730,12 +1690,41 @@ async function renderReader() {
     textLayerStatus.textContent = value;
   }
 
+  function captureSelectionAnchor(range, exactText) {
+    const base = canvas.getBoundingClientRect();
+    if (!base.width || !base.height) return null;
+    const rawRects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+    const rects = rawRects.slice(0, 64).map((r) => ({
+      page: currentPage,
+      x: Math.min(Math.max((r.left - base.left) / base.width, 0), 1),
+      y: Math.min(Math.max((r.top - base.top) / base.height, 0), 1),
+      w: Math.min(Math.max(r.width / base.width, 0), 1),
+      h: Math.min(Math.max(r.height / base.height, 0), 1),
+    }));
+    const fullText = normalizeCaptureText(textLayer.textContent || "");
+    const idx = fullText.indexOf(exactText);
+    const prefix = idx > 0 ? fullText.slice(Math.max(0, idx - 32), idx) : "";
+    const suffix = idx >= 0 ? fullText.slice(idx + exactText.length, idx + exactText.length + 32) : "";
+    return {
+      rects,
+      textQuote: { exact: exactText.slice(0, 2000), prefix, suffix },
+    };
+  }
+
   function getSelectedQuoteFromLayer() {
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount) return "";
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+      currentSelectedAnchor = null;
+      return "";
+    }
     const range = selection.getRangeAt(0);
-    if (!textLayer.contains(range.commonAncestorContainer)) return "";
-    return normalizeCaptureText(selection.toString());
+    if (!textLayer.contains(range.commonAncestorContainer)) {
+      currentSelectedAnchor = null;
+      return "";
+    }
+    const exact = normalizeCaptureText(selection.toString());
+    currentSelectedAnchor = exact ? captureSelectionAnchor(range, exact) : null;
+    return exact;
   }
 
   function refreshSelectionAction() {
@@ -2767,6 +1756,8 @@ async function renderReader() {
     const meaningfulText = normalizeCaptureText(items.map((item) => item.str).join(" "));
     if (meaningfulText.length < 8) return false;
 
+    savePageText(book.id, currentPage, meaningfulText).catch(() => {});
+
     items.forEach((item) => {
       const transform = pdfjs.Util.transform(viewport.transform, item.transform);
       const angle = Math.atan2(transform[1], transform[0]);
@@ -2794,7 +1785,7 @@ async function renderReader() {
   }
 
   async function runOcrForPage(pageNumber) {
-    const cached = readOcrCache(book.id, pageNumber);
+    const cached = await readOcrCache(book.id, pageNumber);
     if (cached?.length) {
       renderOcrTextLayer(cached);
       setTextLayerStatus("Selectable text from OCR cache.");
@@ -2803,7 +1794,18 @@ async function renderReader() {
 
     setTextLayerStatus("Reading page text with OCR...");
     const Tesseract = await loadTesseract();
-    const result = await Tesseract.recognize(canvas, "eng");
+    const worker = await Tesseract.createWorker("eng", 1, {
+      workerPath: new URL(TESSERACT_WORKER_URL, window.location.href).href,
+      corePath: new URL(TESSERACT_CORE_PATH, window.location.href).href,
+      langPath: new URL(TESSERACT_LANG_PATH, window.location.href).href,
+      cacheMethod: "none",
+    });
+    let result;
+    try {
+      result = await worker.recognize(canvas);
+    } finally {
+      await worker.terminate();
+    }
     const sourceWords = result?.data?.words || [];
     const words = sourceWords
       .filter((word) => word.bbox)
@@ -2817,7 +1819,8 @@ async function renderReader() {
       .filter((word) => word.text && word.x1 > word.x0 && word.y1 > word.y0);
 
     if (!words.length) return false;
-    writeOcrCache(book.id, pageNumber, words);
+    await writeOcrCache(book.id, pageNumber, words);
+    savePageText(book.id, pageNumber, words.map((w) => w.text).join(" ")).catch(() => {});
     renderOcrTextLayer(words);
     setTextLayerStatus("Selectable text from OCR.");
     return true;
@@ -2847,13 +1850,17 @@ async function renderReader() {
     const page = await pdf.getPage(currentPage);
     const baseViewport = page.getViewport({ scale: 1 });
     const stageRect = pdfStage.getBoundingClientRect();
-    const maxWidth = stageRect.width - 24;
-    const maxHeight = Math.min(stageRect.height - 24, window.innerHeight - stageRect.top - 24);
+    const maxWidth = Math.max(stageRect.width - 24, 180);
+    const maxHeight = Math.max(Math.min(stageRect.height - 24, window.innerHeight - stageRect.top - 24), 240);
     const fitScale = Math.min(maxWidth / baseViewport.width, maxHeight / baseViewport.height);
-    const scale = fitScale * zoomLevel;
+    const scale = Math.max(fitScale * zoomLevel, 0.2);
 
     const viewport = await renderPageToCanvas(page, canvas, context, scale);
     await renderSelectableText(page, viewport, currentPage);
+    renderPageHighlights();
+    if (activeSearchHighlight) {
+      highlightMatchingTextInLayer(textLayer, activeSearchHighlight, book.color || "cover-teal");
+    }
 
     const percent = Math.round((currentPage / pdf.numPages) * 100);
     if (pageJumpInput && document.activeElement !== pageJumpInput) {
@@ -2989,16 +1996,20 @@ async function renderReader() {
     noteForm.elements.quote.value = quote;
     const note = normalizeCaptureText(noteForm.elements.note.value);
     const tags = normalizeTags(noteForm.elements.tags?.value || "");
-    const saved = await addBookCapture(book.id, "notes", { quote, note, tags, page: currentPage });
+    const payload = { quote, note, tags, page: currentPage };
+    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
+    currentSelectedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
     await refreshCurrentPage();
   });
@@ -3026,19 +2037,139 @@ async function renderReader() {
     const tags = normalizeTags(noteForm.elements.tags?.value || "");
     if (!quote) return;
 
-    const saved = await addBookCapture(book.id, "notes", { quote, note, tags, page: currentPage });
+    const payload = { quote, note, tags, page: currentPage };
+    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
+    currentSelectedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
     await refreshCurrentPage();
   });
+
+  // In-book full-text search
+  async function runInBookSearch() {
+    if (!readerSearchInput || !readerSearchResults) return;
+    const query = readerSearchInput.value.trim();
+    activeSearchHighlight = query;
+    if (!query) {
+      readerSearchResults.hidden = true;
+      readerSearchResults.innerHTML = "";
+      return;
+    }
+    const needle = query.toLowerCase();
+    const hits = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const pageObj = await pdf.getPage(p);
+      const tc = await pageObj.getTextContent();
+      const pageStr = normalizeCaptureText(tc.items.map((it) => it.str || "").join(" "));
+      if (pageStr) savePageText(book.id, p, pageStr).catch(() => {});
+      const idx = pageStr.toLowerCase().indexOf(needle);
+      if (idx !== -1) {
+        const start = Math.max(0, idx - 30);
+        const end = Math.min(pageStr.length, idx + needle.length + 50);
+        hits.push({ page: p, snippet: pageStr.slice(start, end) });
+      }
+    }
+    readerSearchResults.hidden = false;
+    readerSearchResults.innerHTML = hits.length
+      ? hits.map((h) => `<button class="reader-search-hit" type="button" data-jump-search-page="${h.page}"><strong>Page ${h.page}</strong><span>${escapeHtml(h.snippet)}</span></button>`).join("")
+      : `<p class="reader-search-empty">No matches for "${escapeHtml(query)}" in this PDF.</p>`;
+  }
+
+  readerSearchBtn?.addEventListener("click", runInBookSearch);
+  readerSearchInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      runInBookSearch();
+    }
+  });
+  readerSearchResults?.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-jump-search-page]");
+    if (!btn) return;
+    await drawPage(Number(btn.dataset.jumpSearchPage));
+  });
+
+  // Compare Split View
+  async function renderComparePage(pageNum) {
+    if (!compareState.pdf || !compareCanvas) return;
+    const width = Math.max((compareStage?.clientWidth || 380) - 16, 200);
+    const rendered = await renderPdfPage({
+      pdf: compareState.pdf,
+      pageNumber: pageNum,
+      canvas: compareCanvas,
+      textLayer: compareTextLayer,
+      maxWidth: width,
+      maxHeight: 540,
+      zoom: 1,
+    });
+    compareState.page = rendered.pageNumber;
+    const frame = compareCanvas.parentElement;
+    if (frame) {
+      frame.style.width = `${rendered.width}px`;
+      frame.style.height = `${rendered.height}px`;
+    }
+    comparePageLabel.textContent = `Page ${rendered.pageNumber} of ${compareState.pdf.numPages}`;
+    comparePrevBtn.disabled = rendered.pageNumber <= 1;
+    compareNextBtn.disabled = rendered.pageNumber >= compareState.pdf.numPages;
+  }
+
+  async function loadCompareSource(choice) {
+    if (!compareStage || !compareSynthesisList) return;
+    if (choice === "__synthesis__") {
+      compareStage.hidden = true;
+      comparePdfNav.hidden = true;
+      compareSynthesisList.hidden = false;
+      const cards = getClustersCache();
+      compareSynthesisList.innerHTML = cards.length
+        ? cards.map((c) => `<article class="synthesis-card compact"><strong>${escapeHtml(c.title)}</strong>${c.claimNote ? `<p>${escapeHtml(c.claimNote)}</p>` : ""}</article>`).join("")
+        : `<p class="empty-state">No synthesis cards yet.</p>`;
+      return;
+    }
+    const targetBook = keywordSuggestionBooks.find((b) => String(b.id) === String(choice));
+    if (!targetBook) return;
+    compareSynthesisList.hidden = true;
+    compareStage.hidden = false;
+    comparePdfNav.hidden = false;
+    comparePageLabel.textContent = "Loading…";
+    try {
+      compareState.book = targetBook;
+      compareState.pdf = await openPdfDocument(targetBook);
+      await renderComparePage(targetBook.currentPage || 1);
+    } catch (err) {
+      comparePageLabel.textContent = err.message || "Could not load PDF";
+    }
+  }
+
+  async function setCompareOpen(open) {
+    if (!comparePane || !toggleCompareBtn) return;
+    compareState.open = open;
+    comparePane.hidden = !open;
+    readerWorkspace?.classList.toggle("is-comparing", open);
+    toggleCompareBtn.setAttribute("aria-pressed", String(open));
+    if (open && compareSourceSelect) {
+      const otherBooks = keywordSuggestionBooks.filter((b) => String(b.id) !== String(book.id) && (b.pdfUrl || b.pdfBlob));
+      compareSourceSelect.innerHTML = [
+        ...otherBooks.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.title)}</option>`),
+        `<option value="__synthesis__">Synthesis cards</option>`,
+      ].join("");
+      await loadCompareSource(compareSourceSelect.value);
+    }
+  }
+
+  toggleCompareBtn?.addEventListener("click", () => setCompareOpen(!compareState.open));
+  compareCloseBtn?.addEventListener("click", () => setCompareOpen(false));
+  compareSourceSelect?.addEventListener("change", () => loadCompareSource(compareSourceSelect.value));
+  comparePrevBtn?.addEventListener("click", () => compareState.pdf && renderComparePage(compareState.page - 1));
+  compareNextBtn?.addEventListener("click", () => compareState.pdf && renderComparePage(compareState.page + 1));
 
   window.addEventListener("resize", () => {
     window.clearTimeout(window.readerResizeTimer);
@@ -3071,13 +2202,13 @@ async function init() {
   const deskDate = document.querySelector("[data-desk-date]");
   if (deskDate) {
     const now = new Date();
-    deskDate.dateTime = todayKey();
+    deskDate.dateTime = todayKey(now);
     deskDate.textContent = now.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   }
   bindUploadButtons();
   bindInstallPrompt();
   bindRenameControls();
-  bindNotesTools();
+  bindQuotePageTools();
   bindShelfFilters();
   const books = await getSavedBooks();
   try {
@@ -3088,8 +2219,10 @@ async function init() {
   } catch (error) {
     console.error(error);
     throw error;
+  } finally {
+    fitSidebarText();
+    document.documentElement.dataset.ready = "true";
   }
-  fitSidebarText();
 }
 
 init().catch((error) => {

@@ -1,4 +1,4 @@
-.PHONY: install migrate run desktop-check desktop-backend desktop-mac desktop-win
+.PHONY: install migrate run harness harness-fast desktop-check desktop-backend desktop-mac desktop-win
 
 PYTHON ?= python3
 PORT ?= 8000
@@ -10,7 +10,13 @@ migrate:
 	cd backend && $(PYTHON) manage.py migrate
 
 run:
-	PORT=$(PORT) $(PYTHON) run.py
+	QUOTEBOOK_DEBUG=1 PORT=$(PORT) $(PYTHON) run.py
+
+harness:
+	$(PYTHON) scripts/harness.py --all --phase 4
+
+harness-fast:
+	$(PYTHON) scripts/harness.py --fast --phase 4
 
 desktop-check:
 	node --check desktop/main.js

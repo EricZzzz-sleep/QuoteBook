@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the QuoteBook Django backend for the desktop app."""
+"""Run the QuoteBook Django backend via Waitress for the desktop app."""
 
 from __future__ import annotations
 
@@ -28,12 +28,13 @@ def configure_paths() -> None:
     sys.path.insert(0, str(backend))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "reading_tracker.settings")
     os.environ.setdefault("QUOTEBOOK_FRONTEND_ROOT", str(frontend))
+    os.environ["QUOTEBOOK_DEBUG"] = "0"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Start the QuoteBook desktop backend.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", default="0")
+    parser.add_argument("--port", type=int, default=47821)
     parser.add_argument("--data-dir", required=True)
     return parser.parse_args()
 
@@ -44,16 +45,15 @@ def main() -> None:
     configure_paths()
 
     import django
-    from django.core.management import call_command, execute_from_command_line
+    from django.core.management import call_command
+    from waitress import serve
 
     django.setup()
     call_command("migrate", interactive=False, verbosity=0)
-    execute_from_command_line([
-        "quotebook-backend",
-        "runserver",
-        f"{args.host}:{args.port}",
-        "--noreload",
-    ])
+
+    from reading_tracker.wsgi import application
+
+    serve(application, host=args.host, port=args.port, threads=8, ident="waitress")
 
 
 if __name__ == "__main__":

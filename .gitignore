@@ -18,3 +18,4 @@ backend/uploads/pdfs/*
 # Browser validation artifacts
 playwright-report/
 test-results/
+.harness-report.json

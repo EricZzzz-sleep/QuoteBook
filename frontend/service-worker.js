@@ -1,7 +1,8 @@
-const CACHE_NAME = "writing-notebook-v7";
+const CACHE_NAME = "writing-notebook-v12";
 const APP_SHELL = [
   "./",
   "./index.html",
+  "./synthesis.html",
   "./shelf.html",
   "./notes.html",
   "./quotes.html",
@@ -11,8 +12,22 @@ const APP_SHELL = [
   "./app.js",
   "./workspace.js",
   "./writing-store.js",
+  "./pdf-view.js",
+  "./lib/util.js",
   "./editor.html",
   "./assets/editor.bundle.js",
+  "./assets/vendor/pdfjs/pdf.min.mjs",
+  "./assets/vendor/pdfjs/pdf.worker.min.mjs",
+  "./assets/vendor/jspdf/jspdf.umd.min.js",
+  "./assets/vendor/fonts/fonts.css",
+  "./assets/vendor/fonts/dm-sans-latin-400-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-500-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-600-normal.woff2",
+  "./assets/vendor/fonts/dm-sans-latin-700-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-400-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-400-italic.woff2",
+  "./assets/vendor/fonts/literata-latin-500-normal.woff2",
+  "./assets/vendor/fonts/literata-latin-600-normal.woff2",
   "./manifest.webmanifest",
   "./assets/app-icon-192.png",
   "./assets/app-icon-512.png",
@@ -46,8 +61,10 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        if (response && response.ok && response.type === "basic") {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
         return response;
       })
       .catch(async () => {
