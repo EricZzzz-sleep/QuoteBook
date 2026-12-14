@@ -1,12 +1,12 @@
 import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions } from './writing-store.js';
+import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
-const html = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
 const $ = selector => document.querySelector(selector);
 let bridge, store, quotes = [], books = [], editorController;
-let initialized = false;
+let resolveReady;
+const readyPromise = new Promise(resolve => { resolveReady = resolve; });
 
 function download(name, text, type = 'text/markdown') { bridge.downloadTextFile(name, text, type); }
-function fileName(title) { return (title || 'untitled').replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 100) || 'untitled'; }
 function status(error) { bridge.showStatus(error.message || 'Please try again.', 'error'); }
 
 export async function initializeWorkspace(context, loadedBooks) {
@@ -15,7 +15,6 @@ export async function initializeWorkspace(context, loadedBooks) {
   await store.initialize();
   await loadQuotes(loadedBooks);
   await store.migrateProjects(quotes);
-  if (!initialized) { bindActions(); initialized = true; }
   if (document.body.dataset.page === 'editor') {
     const { mountEditor } = await import('./assets/editor.bundle.js');
     editorController = await mountEditor({ store, getQuotes: () => quotes, getBooks: () => books, reloadQuotes: loadQuotes,
@@ -23,6 +22,7 @@ export async function initializeWorkspace(context, loadedBooks) {
   }
   await renderDesk();
   renderLibrary();
+  resolveReady();
   // Imported projects also get their durable backend copies without waiting for an editor visit.
   for (const document of await transact('documents', 'readonly', s => s.getAll())) {
     if (document.dirty && document.id !== editorController?.id) store.flushDocument(document.id).catch(() => {});
@@ -178,7 +178,12 @@ function renameDocument(id) {
   dialog.setAttribute('aria-labelledby', 'rename-title');
   dialog.innerHTML = '<form><h2 id="rename-title">Name this document</h2><label class="field-label"><span>Title</span><input class="field-input" name="title" maxlength="160" required></label><p class="form-error" role="alert" hidden></p><div class="modal-actions"><button class="ghost-action" type="button">Cancel</button><button class="primary-action" type="submit">Save title</button></div></form>';
   document.body.append(dialog);
-  store.getDocument(id).then(doc => { dialog.querySelector('input').value = doc.title; dialog.showModal(); dialog.querySelector('input').select(); });
+  store.getDocument(id).then(doc => {
+    if (!doc) { dialog.remove(); return; }
+    dialog.querySelector('input').value = doc.title;
+    dialog.showModal();
+    dialog.querySelector('input').select();
+  });
   dialog.querySelector('[type=button]').onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
   dialog.querySelector('form').onsubmit = async event => {
@@ -189,43 +194,48 @@ function renameDocument(id) {
   };
 }
 
-function bindActions() {
-  document.addEventListener('click', async event => {
-    const button = event.target.closest('[data-new-document], [data-new-quote], [data-edit-quote-key], [data-delete-library-quote], [data-delete-document], [data-rename-document], [data-backup-writing], [data-export-library]');
-    if (!button) return;
-    event.preventDefault();
-    try {
-      if (button.matches('[data-new-document]')) {
-        button.disabled = true;
-        const doc = await store.createDocument();
-        if (editorController) await editorController.navigate(`editor.html?id=${encodeURIComponent(doc.id)}`);
-        else location.href = `editor.html?id=${encodeURIComponent(doc.id)}`;
-      } else if (button.matches('[data-new-quote]')) await openQuoteDialog();
-      else if (button.dataset.editQuoteKey) {
-        await loadQuotes();
-        const quote = quotes.find(q => quoteKey(q) === button.dataset.editQuoteKey);
-        if (!quote) throw new Error('This quote is no longer available.');
-        await openQuoteDialog(quote);
-      } else if (button.dataset.deleteLibraryQuote) {
-        const quote = quotes.find(q => quoteKey(q) === button.dataset.deleteLibraryQuote);
-        if (!quote || !confirm('Delete this library quote? Copies already in your drafts will be kept.')) return;
-        if (quote.kind === 'manual') await store.deleteManualQuote(quote);
-        else if (quote.storageMode === 'backend') await store.request(`/api/books/${encodeURIComponent(quote.bookId)}/captures/${encodeURIComponent(quote.id)}/`, { method: 'DELETE' });
-        else { const book = await bridge.getBook(quote.bookId); book.notes = book.notes.filter(q => q.id !== quote.id); await bridge.saveBook(book); }
-        await refreshWorkspace();
-      } else if (button.dataset.deleteDocument) {
-        if (!confirm('Delete this document? Your library quotes will be kept.')) return;
-        await store.deleteDocument(button.dataset.deleteDocument); await renderDesk();
-      } else if (button.dataset.renameDocument) renameDocument(button.dataset.renameDocument);
-      else if (button.matches('[data-backup-writing]')) await exportBackup();
-      else if (button.matches('[data-export-library]')) {
-        const content = { type: 'doc', content: quotes.flatMap(q => [
-          { type: 'sourcedQuote', attrs: sourceSnapshot(q) },
-          ...(q.note ? [{ type: 'paragraph', content: [{ type: 'text', text: `Note: ${q.note}` }] }] : []),
-          ...((q.tags || []).length ? [{ type: 'paragraph', content: [{ type: 'text', text: `Keywords: ${q.tags.join(', ')}` }] }] : []),
-        ]) };
-        download('quotebook-quotes.md', documentMarkdown({ title: 'Quote library', content }));
+// Synchronously bind delegated actions on module load so early clicks before init() completes are never dropped.
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-new-document], [data-new-quote], [data-edit-quote-key], [data-delete-library-quote], [data-delete-document], [data-rename-document], [data-backup-writing], [data-export-library]');
+  if (!button) return;
+  event.preventDefault();
+  await readyPromise;
+  try {
+    if (button.matches('[data-new-document]')) {
+      button.disabled = true;
+      const doc = await store.createDocument();
+      if (editorController) await editorController.navigate(`editor.html?id=${encodeURIComponent(doc.id)}`);
+      else location.href = `editor.html?id=${encodeURIComponent(doc.id)}`;
+    } else if (button.matches('[data-new-quote]')) await openQuoteDialog();
+    else if (button.dataset.editQuoteKey) {
+      await loadQuotes();
+      const quote = quotes.find(q => quoteKey(q) === button.dataset.editQuoteKey);
+      if (!quote) throw new Error('This quote is no longer available.');
+      await openQuoteDialog(quote);
+    } else if (button.dataset.deleteLibraryQuote) {
+      const quote = quotes.find(q => quoteKey(q) === button.dataset.deleteLibraryQuote);
+      if (!quote || !confirm('Delete this library quote? Copies already in your drafts will be kept.')) return;
+      if (quote.kind === 'manual') await store.deleteManualQuote(quote);
+      else if (quote.storageMode === 'backend') await store.request(`/api/books/${encodeURIComponent(quote.bookId)}/captures/${encodeURIComponent(quote.id)}/`, { method: 'DELETE' });
+      else {
+        const book = await bridge.getBook(quote.bookId);
+        book.notes = book.notes.filter(q => q.id !== quote.id);
+        book.updatedAt = new Date().toISOString();
+        await bridge.saveBook(book);
       }
-    } catch (error) { button.disabled = false; status(error); }
-  });
-}
+      await refreshWorkspace();
+    } else if (button.dataset.deleteDocument) {
+      if (!confirm('Delete this document? Your library quotes will be kept.')) return;
+      await store.deleteDocument(button.dataset.deleteDocument); await renderDesk();
+    } else if (button.dataset.renameDocument) renameDocument(button.dataset.renameDocument);
+    else if (button.matches('[data-backup-writing]')) await exportBackup();
+    else if (button.matches('[data-export-library]')) {
+      const content = { type: 'doc', content: quotes.flatMap(q => [
+        { type: 'sourcedQuote', attrs: sourceSnapshot(q) },
+        ...(q.note ? [{ type: 'paragraph', content: [{ type: 'text', text: `Note: ${q.note}` }] }] : []),
+        ...((q.tags || []).length ? [{ type: 'paragraph', content: [{ type: 'text', text: `Keywords: ${q.tags.join(', ')}` }] }] : []),
+      ]) };
+      download('quotebook-quotes.md', documentMarkdown({ title: 'Quote library', content }));
+    }
+  } catch (error) { button.disabled = false; status(error); }
+});

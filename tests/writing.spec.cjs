@@ -1,24 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs/promises');
+const { gotoReady, pdfBuffer, clearBackend } = require('./helpers.cjs');
 
-function pdfBuffer(title = 'Source') {
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>'];
-  const pages = [];
-  for (let i = 1; i <= 4; i++) {
-    const stream = `BT /F1 25 Tf 60 700 Td (${title}) Tj 0 -45 Td /F1 14 Tf (A passage worth keeping and thinking about.) Tj 0 -30 Td (Page ${i}) Tj ET`;
-    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-    const content = objects.length;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${content} 0 R >>`);
-    pages.push(objects.length);
-  }
-  objects[1] = `<< /Type /Pages /Count 4 /Kids [${pages.map(id => `${id} 0 R`).join(' ')}] >>`;
-  let pdf = '%PDF-1.4\n'; const offsets = [0];
-  objects.forEach((object, index) => { offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${offsets.length}\n0000000000 65535 f \n` + offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
-  pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return Buffer.from(pdf);
-}
 async function seedSources(request) {
   const sources = [];
   for (const [title, quote, tags] of [['On Attention', 'Attention gives ordinary things a second life.', ['attention', 'reading']], ['On Memory', 'Memory is a conversation with an earlier self.', ['memory', 'reading']]]) {
@@ -32,9 +15,10 @@ async function seedSources(request) {
   return { books: sources, manual: (await manual.json()).quote };
 }
 async function newDocument(page, title = 'Across texts') {
-  await page.goto('/');
+  await gotoReady(page, '/');
   await page.locator('[data-new-document]').first().click();
   await page.waitForURL('**/editor.html?id=*');
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.ProseMirror')).toBeVisible();
   await page.locator('[data-document-title]').fill(title);
   return new URL(page.url()).searchParams.get('id');
@@ -50,13 +34,10 @@ async function fillQuote(page, values) {
 }
 
 test.beforeEach(async ({ request }) => {
-  for (const [path, key] of [['documents', 'documents'], ['manual-quotes', 'quotes'], ['books', 'books']]) {
-    const data = await (await request.get(`/api/${path}/`)).json();
-    for (const record of data[key]) await request.delete(`/api/${path}/${record.id}/`);
-  }
+  await clearBackend(request);
 });
 
-test('write formatted prose with two PDFs and a manual quote, export, and return from a source', async ({ page, request }) => {
+test('write formatted prose with two PDFs and a manual quote, export, and return from a source', async ({ page, request }, testInfo) => {
   const sources = await seedSources(request);
   const id = await newDocument(page);
   const body = page.locator('.ProseMirror');
@@ -90,17 +71,23 @@ test('write formatted prose with two PDFs and a manual quote, export, and return
   expect(markdown).toContain('p. 12');
   await body.locator('.sourced-quote').first().getByRole('button', { name: 'Open source' }).click();
   await page.waitForURL('**/reader.html?*');
-  await expect(page.locator('#pageTotal')).toHaveText('4');
-  await expect(page.locator('#pageJumpInput')).toHaveValue('2');
+  await page.waitForSelector('html[data-ready="true"]');
+  if (testInfo.project.name !== 'no-external') {
+    // PDF.js is still CDN-hosted until Phase 1 bundles it locally.
+    await expect(page.locator('#pageTotal')).toHaveText('4');
+    await expect(page.locator('#pageJumpInput')).toHaveValue('2');
+  }
   await page.locator('[data-back-to-draft]').click();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(body.locator('.sourced-quote')).toHaveCount(3);
   await expect(body.locator('strong')).toHaveText('My own argument.');
   await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(body.locator('.sourced-quote')).toHaveCount(3);
 });
 
 test('manual quotes and standalone writing work with no PDFs', async ({ page, request }) => {
-  await page.goto('/notes.html');
+  await gotoReady(page, '/notes.html');
   await page.locator('[data-new-quote]').first().click();
   await fillQuote(page, { quote: 'A passage from anywhere.', note: 'My own note.', sourceTitle: 'An essay', author: 'A writer', tags: 'essay, idea' });
   await expect(page.locator('.library-quote')).toHaveCount(1);
@@ -132,13 +119,14 @@ test('library edits never replace a snapshot until explicitly updated; deletion 
   await waitSaved(page);
   await request.delete(`/api/manual-quotes/${manual.id}/`);
   await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.sourced-quote blockquote')).toHaveText('New library text.');
   await expect(page.locator('.sourced-quote').getByRole('button', { name: 'Update from source' })).toBeDisabled();
 });
 
 test('edit existing PDF capture text, annotation and page from the quote library', async ({ page, request }) => {
   const { books } = await seedSources(request);
-  await page.goto('/notes.html');
+  await gotoReady(page, '/notes.html');
   await page.locator('[data-library-search]').fill('Attention gives');
   await page.locator('[data-edit-quote-key]').click();
   await fillQuote(page, { quote: 'An edited PDF passage.', note: 'A changed margin note.', tags: 'revised', page: '3' });
@@ -158,6 +146,7 @@ test('recover backend-bound drafts after save failure and reload, then retry the
   await page.locator('.ProseMirror').fill('The newest words must survive.');
   await expect(page.locator('[data-retry-save]')).toBeVisible();
   await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.ProseMirror')).toContainText('The newest words must survive.');
   await page.unroute('**/api/documents/**', fail);
   await page.locator('[data-retry-save]').click(); await waitSaved(page);
@@ -189,6 +178,7 @@ test('a conflicting server revision keeps the local draft and offers a recovered
   await expect(page.locator('[data-save-status]')).toContainText('Changed in another tab');
   await page.locator('[data-copy-draft]').click();
   await page.waitForURL(url => url.searchParams.get('id') !== id);
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.ProseMirror')).toContainText('My unsaved local version.');
   await waitSaved(page);
   expect((await (await request.get('/api/documents/')).json()).documents).toHaveLength(2);
@@ -204,6 +194,7 @@ test('browser-only documents and manual quotes persist through reload', async ({
   await page.locator('[data-insert-quote]').click();
   await expect(page.locator('[data-save-status]')).toHaveText('Saved on this device');
   await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.ProseMirror')).toContainText('Entirely on this device.');
   await expect(page.locator('.sourced-quote blockquote')).toHaveText('Local passage.');
 });
@@ -219,18 +210,23 @@ test('legacy IndexedDB upgrades and projects migrate once, preserving quote orde
     await new Promise(resolve => { tx.oncomplete = resolve; }); db.close();
     localStorage.setItem('quotebook-assignment-projects-v1', JSON.stringify([{ id: '92345678-1234-4234-8234-123456789abc', name: 'Existing project', quoteRefs: [{ bookId: 'old-book', quoteId: 'old-quote' }, { bookId: 'removed', quoteId: 'gone' }] }]));
   });
-  await page.goto('/');
+  await gotoReady(page, '/');
   await expect(page.locator('.document-open')).toHaveCount(1);
   await page.locator('.document-open').click();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.sourced-quote').first()).toContainText('A legacy passage.');
   await expect(page.locator('.sourced-quote').nth(1)).toContainText('Source no longer available');
-  await page.reload(); await page.locator('.editor-topbar a').click();
+  await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
+  await page.locator('.editor-topbar a').click();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.document-open')).toHaveCount(1);
   const downloadPromise = page.waitForEvent('download'); await page.locator('[data-backup-writing]').click();
   const backup = JSON.parse(await fs.readFile(await (await downloadPromise).path(), 'utf8'));
   expect(backup.version).toBe(2); expect(backup.projects).toHaveLength(1); expect(backup.documents).toHaveLength(1); expect(backup.books[0].notes[0].id).toBe('old-quote');
   page.once('dialog', dialog => dialog.accept()); await page.locator('[data-delete-document]').click();
   await expect(page.locator('.document-open')).toHaveCount(0); await page.reload();
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.document-open')).toHaveCount(0);
 });
 
@@ -256,10 +252,11 @@ test('mobile sources drawer traps focus, closes with Escape and inserts a quote'
 test('all writing screens fit five widths and pass automated accessibility checks', async ({ page, request }) => {
   const { books } = await seedSources(request);
   const id = await newDocument(page); await waitSaved(page);
-  for (const path of ['/', '/notes.html', '/shelf.html', `/editor.html?id=${id}`, `/quotes.html?id=${books[0].id}`]) {
-    await page.goto(path);
+  const paths = ['/', '/notes.html', '/shelf.html', `/editor.html?id=${id}`, `/quotes.html?id=${books[0].id}`, `/reader.html?id=${books[0].id}`];
+  for (const path of paths) {
+    await gotoReady(page, path);
     if (path.startsWith('/editor')) await expect(page.locator('.ProseMirror')).toBeVisible();
-    else await expect(page.locator('[data-app-status]')).toHaveCount(0);
+    else if (!path.startsWith('/reader')) await expect(page.locator('[data-app-status]')).toHaveCount(0);
     for (const width of [1440, 1024, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 1000 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} at ${width}px`).toBeTruthy();
@@ -270,6 +267,7 @@ test('all writing screens fit five widths and pass automated accessibility check
     expect(violations, path).toEqual([]);
   }
   await page.goto('/study.html'); await page.waitForURL('**/index.html');
+  await page.waitForSelector('html[data-ready="true"]');
   await expect(page.locator('.nav-list')).not.toContainText('Reading plan');
 });
 
@@ -309,7 +307,7 @@ test('Markdown export retains italic text, links, lists and ordinary blockquotes
     { type: 'blockquote', content: [paragraph('An ordinary quotation')] },
   ] } } });
   const { document } = await response.json();
-  await page.goto(`/editor.html?id=${document.id}`);
+  await gotoReady(page, `/editor.html?id=${document.id}`);
   await expect(page.locator('.ProseMirror em')).toHaveText('An italic thought');
   await expect(page.locator('.ProseMirror a')).toHaveAttribute('href', 'https://example.org/essay_(revised)');
   await expect(page.locator('.ProseMirror ul li')).toHaveText('First point');
@@ -320,7 +318,7 @@ test('Markdown export retains italic text, links, lists and ordinary blockquotes
 });
 
 test('failed explicit quote saves retain the form and retry without switching storage', async ({ page, request }) => {
-  await page.goto('/notes.html');
+  await gotoReady(page, '/notes.html');
   await page.locator('[data-new-quote]').first().click();
   await page.locator('dialog [name=quote]').fill('Keep this unsaved passage.');
   const fail = route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Please retry"}' });
@@ -339,17 +337,19 @@ test('cached editor opens a newly created document URL while fully offline', asy
   const context = await browser.newContext({ baseURL: 'http://127.0.0.1:8771', serviceWorkers: 'allow' });
   try {
     const page = await context.newPage();
-    await page.goto('/');
+    await gotoReady(page, '/');
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBeTruthy();
     await context.setOffline(true);
-    await page.reload();
+    await gotoReady(page, '/');
     await page.locator('[data-new-document]').first().click();
     await page.waitForURL('**/editor.html?id=*');
+    await page.waitForSelector('html[data-ready="true"]');
     await expect(page.locator('.ProseMirror')).toBeVisible();
     await page.locator('.ProseMirror').fill('Words written without a connection.');
     await expect(page.locator('[data-retry-save]')).toBeVisible();
     await page.reload();
+    await page.waitForSelector('html[data-ready="true"]');
     await expect(page.locator('.ProseMirror')).toContainText('Words written without a connection.');
   } finally { await context.close(); }
 });

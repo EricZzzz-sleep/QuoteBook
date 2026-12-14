@@ -1,4 +1,4 @@
-const CACHE_NAME = "writing-notebook-v7";
+const CACHE_NAME = "writing-notebook-v8";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -11,6 +11,7 @@ const APP_SHELL = [
   "./app.js",
   "./workspace.js",
   "./writing-store.js",
+  "./lib/util.js",
   "./editor.html",
   "./assets/editor.bundle.js",
   "./manifest.webmanifest",
@@ -46,8 +47,10 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        if (response && response.ok && response.type === "basic") {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
         return response;
       })
       .catch(async () => {
