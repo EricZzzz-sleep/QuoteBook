@@ -51,7 +51,13 @@ test('write formatted prose with two PDFs and a manual quote, export, and return
   await page.keyboard.press('Enter');
   for (const word of ['Attention gives', 'Memory is', 'A notebook brings']) {
     await page.locator('[data-source-search]').fill(word);
+    // Wait until the list shows only the matching quote, so the click can't
+    // land on a stale result.
+    await expect(page.locator('.source-result blockquote')).toHaveText([new RegExp(`^${word}`)]);
     await page.locator('[data-insert-quote]').click();
+    // Inserting hands focus back to the editor a frame later. Typing the next
+    // search before that happens sends the keystrokes into the document.
+    await expect(body).toBeFocused();
   }
   await expect(body.locator('.sourced-quote')).toHaveCount(3);
   await expect(body.locator('h2')).toHaveText('A shared idea');
@@ -106,6 +112,7 @@ test('library edits never replace a snapshot until explicitly updated; deletion 
   const { manual } = await seedSources(request);
   await newDocument(page);
   await page.locator('[data-source-search]').fill('notebook brings');
+  await expect(page.locator('.source-result blockquote')).toHaveText([/notebook brings/]);
   await page.locator('[data-insert-quote]').click();
   await page.locator('[data-source-edit]').click();
   await fillQuote(page, { quote: 'New library text.', sourceTitle: 'A renamed source' });
@@ -240,6 +247,7 @@ test('mobile sources drawer traps focus, closes with Escape and inserts a quote'
   await expect(page.locator('[data-open-sources]')).toBeFocused();
   await page.locator('[data-open-sources]').click();
   await page.locator('[data-source-search]').fill('notebook brings');
+  await expect(page.locator('.source-result blockquote')).toHaveText([/notebook brings/]);
   await page.locator('[data-insert-quote]').click();
   await expect(page.locator('[data-source-pane]')).not.toBeVisible();
   await expect(page.locator('.sourced-quote')).toHaveCount(1);
