@@ -3,6 +3,9 @@ import json
 import tempfile
 import uuid
 import zipfile
+from pathlib import Path
+
+from django.conf import settings
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -60,7 +63,7 @@ class BackupRestoreTests(TestCase):
 
         zip_resp = self.client.get("/api/backup/full.zip")
         self.assertEqual(zip_resp.status_code, 200)
-        with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+        with zipfile.ZipFile(io.BytesIO(b"".join(zip_resp.streaming_content))) as zf:
             names = set(zf.namelist())
             self.assertIn("quotebook-backup.json", names)
             self.assertIn(f"pdfs/{book_id}.pdf", names)
@@ -224,3 +227,89 @@ class BackupRestoreReviewRegressionTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(Capture.objects.get(id="c1").review_count, 0)
         self.assertEqual(WritingDocument.objects.get(title="Inline").schema_version, 2)
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp(prefix="quotebook-zip-restore-"))
+class FullZipRestoreTests(TestCase):
+    PDF_BYTES = b"%PDF-1.4\n% zip restore fixture\n1 0 obj<<>>endobj\n%%EOF"
+
+    def upload_book(self):
+        pdf = SimpleUploadedFile("Never Let Me Go.pdf", self.PDF_BYTES, content_type="application/pdf")
+        response = self.client.post("/api/books/", {"title": "Never Let Me Go", "author": "Kazuo Ishiguro", "totalPages": "3", "pdf": pdf})
+        self.assertEqual(response.status_code, 201)
+        return response.json()["book"]["id"]
+
+    def export_zip(self):
+        response = self.client.get("/api/backup/full.zip")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/zip")
+        return b"".join(response.streaming_content)
+
+    def post_zip(self, data, dry_run=False, name="quotebook-full-backup.zip"):
+        upload = SimpleUploadedFile(name, data, content_type="application/zip")
+        url = "/api/backup/restore-zip/" + ("?dry_run=1" if dry_run else "")
+        return self.client.post(url, {"archive": upload})
+
+    def test_zip_round_trip_restores_pdf_bytes(self):
+        book_id = self.upload_book()
+        archive = self.export_zip()
+        for book in Book.objects.all():
+            book.delete()
+
+        preview = self.post_zip(archive, dry_run=True)
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(preview.json()["summary"]["pdfs"]["attached"], 1)
+        self.assertFalse(Book.objects.exists())
+
+        restored = self.post_zip(archive)
+        self.assertEqual(restored.status_code, 200, restored.content)
+        self.assertEqual(restored.json()["summary"]["pdfs"]["attached"], 1)
+        book = Book.objects.get(id=book_id)
+        with book.pdf.open("rb") as handle:
+            self.assertEqual(handle.read(), self.PDF_BYTES)
+        # The reader can open it again through the normal API.
+        self.assertTrue(self.client.get(f"/api/books/{book_id}/").json()["book"].get("pdfUrl"))
+
+        again = self.post_zip(archive)
+        self.assertEqual(again.json()["summary"]["pdfs"], {"attached": 0, "alreadyPresent": 1, "invalid": 0})
+
+    def test_existing_pdf_is_never_replaced(self):
+        book_id = self.upload_book()
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("quotebook-backup.json", json.dumps({"version": 3, "books": [{"id": book_id, "title": "Never Let Me Go", "notes": []}]}))
+            zf.writestr(f"pdfs/{book_id}.pdf", b"%PDF-1.7 replacement")
+        response = self.post_zip(archive.getvalue())
+        self.assertEqual(response.status_code, 200, response.content)
+        with Book.objects.get(id=book_id).pdf.open("rb") as handle:
+            self.assertEqual(handle.read(), self.PDF_BYTES)
+
+    def test_zip_slip_and_junk_entries_are_ignored(self):
+        book_id = str(uuid.uuid4())
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("quotebook-backup.json", json.dumps({"version": 3, "books": [{"id": book_id, "title": "Restored", "notes": []}]}))
+            zf.writestr("../../escape.pdf", b"%PDF-1.4 escape")
+            zf.writestr(f"pdfs/../../{book_id}.pdf", b"%PDF-1.4 escape")
+            zf.writestr(f"pdfs/{book_id}.pdf", b"not a pdf")
+        response = self.post_zip(archive.getvalue())
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["summary"]["pdfs"], {"attached": 0, "alreadyPresent": 0, "invalid": 1})
+        book = Book.objects.get(id=book_id)
+        self.assertFalse(book.pdf)
+        media = Path(settings.MEDIA_ROOT)
+        self.assertFalse(any(p.name.startswith("escape") for p in media.rglob("*.pdf")))
+
+    def test_rejects_non_zip_and_zip_without_backup_json(self):
+        self.assertEqual(self.post_zip(b"%PDF-1.4 not a zip").status_code, 400)
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("notes.txt", "hello")
+        response = self.post_zip(archive.getvalue())
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("quotebook-backup.json", response.json()["error"])
+
+    def test_cross_site_zip_restore_is_blocked(self):
+        upload = SimpleUploadedFile("b.zip", b"PK", content_type="application/zip")
+        response = self.client.post("/api/backup/restore-zip/", {"archive": upload}, HTTP_ORIGIN="https://evil.example")
+        self.assertEqual(response.status_code, 403)

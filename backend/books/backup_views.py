@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import io
 import json
+import os
+import tempfile
 import uuid
 import zipfile
 from pathlib import Path
 
+from django.conf import settings
+from django.core.files import File
 from django.db import transaction
-from django.http import HttpResponse
+from django.http import FileResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
@@ -24,6 +27,7 @@ from .views import (
     options_response,
     parse_positive_int,
     parse_review_count,
+    sanitize_pdf_filename,
     sync_book_notes_from_captures,
 )
 from .writing_views import (
@@ -38,6 +42,14 @@ from .writing_views import (
 
 
 MAX_BACKUP_BYTES = 50 * 1024 * 1024
+BACKUP_JSON_NAME = "quotebook-backup.json"
+ZIP_PDF_PREFIX = "pdfs/"
+MAX_ZIP_ENTRIES = 10_000
+
+
+def max_backup_zip_bytes() -> int:
+    mb = int(os.environ.get("QUOTEBOOK_MAX_BACKUP_ZIP_MB", "8192"))
+    return max(mb, 1) * 1024 * 1024
 
 
 def build_backup_payload(request=None) -> dict:
@@ -433,20 +445,94 @@ def backup_export_zip(request):
         return json_response({"error": "Method not allowed."}, status=405)
 
     payload = build_backup_payload(request)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("quotebook-backup.json", json.dumps(payload, indent=2))
+    # Build the archive in a temporary file on disk rather than in memory: a
+    # library with many large PDFs can be several GB. FileResponse streams it
+    # back in chunks and closes (and thereby deletes) the temp file afterwards.
+    tmp = tempfile.TemporaryFile()
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+        zf.writestr(BACKUP_JSON_NAME, json.dumps(payload, indent=2))
         for book in Book.objects.all():
             if book.pdf and book.pdf.name:
                 try:
                     pdf_path = Path(book.pdf.path)
                     if pdf_path.is_file():
-                        zf.write(pdf_path, arcname=f"pdfs/{book.id}.pdf")
+                        # PDFs are already compressed; storing them avoids wasted CPU.
+                        zf.write(pdf_path, arcname=f"{ZIP_PDF_PREFIX}{book.id}.pdf", compress_type=zipfile.ZIP_STORED)
                 except (OSError, ValueError):
                     continue
-    response = HttpResponse(buf.getvalue(), content_type="application/zip")
-    response["Content-Disposition"] = 'attachment; filename="quotebook-full-backup.zip"'
-    return response
+    tmp.seek(0)
+    return FileResponse(tmp, as_attachment=True, filename="quotebook-full-backup.zip", content_type="application/zip")
+
+
+def _read_zip_backup(archive: zipfile.ZipFile):
+    """Validate a full-backup ZIP and return (payload, {book_id: ZipInfo}) or raise ValueError.
+
+    Entries are never extracted by their stored names (no zip-slip): only the
+    JSON at the root and ``pdfs/<integer id>.pdf`` are recognised, everything
+    else is ignored.
+    """
+    infos = archive.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise ValueError("The backup archive has too many entries.")
+    total = sum(max(info.file_size, 0) for info in infos)
+    if total > max_backup_zip_bytes():
+        raise ValueError("The backup archive is too large when unpacked.")
+    json_info = next((i for i in infos if i.filename == BACKUP_JSON_NAME), None)
+    if json_info is None:
+        raise ValueError("This ZIP is not a QuoteBook full backup (quotebook-backup.json is missing).")
+    if json_info.file_size > MAX_BACKUP_BYTES:
+        raise ValueError("Backup exceeds the 50 MB limit.")
+    try:
+        payload = json.loads(archive.read(json_info).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError("The backup JSON inside the ZIP is not valid.")
+    max_pdf = getattr(settings, "QUOTEBOOK_MAX_UPLOAD_BYTES", 300 * 1024 * 1024)
+    pdfs = {}
+    for info in infos:
+        name = info.filename
+        if info.is_dir() or not name.startswith(ZIP_PDF_PREFIX) or not name.endswith(".pdf"):
+            continue
+        book_id = record_id(name[len(ZIP_PDF_PREFIX):-4])
+        if book_id is None or info.file_size > max_pdf:
+            continue
+        pdfs[book_id] = info
+    return payload, pdfs
+
+
+def _attach_zip_pdfs(archive: zipfile.ZipFile, payload: dict, pdfs: dict, dry_run: bool) -> dict:
+    """Give restored books their PDF back. Never replaces a PDF that is already present."""
+    result = {"attached": 0, "alreadyPresent": 0, "invalid": 0}
+    names = {}
+    for raw_book in payload.get("books") or []:
+        book_id = record_id(raw_book.get("id")) if isinstance(raw_book, dict) else None
+        if book_id:
+            names[book_id] = raw_book.get("fileName") or raw_book.get("title") or "document"
+    for book_id, info in pdfs.items():
+        book = Book.objects.filter(id=book_id).first()
+        if book is None and not (dry_run and book_id in names):
+            continue
+        if book is not None and book.pdf and book.pdf.name and Path(book.pdf.path).is_file():
+            result["alreadyPresent"] += 1
+            continue
+        with archive.open(info) as handle:
+            if handle.read(5) != b"%PDF-":
+                result["invalid"] += 1
+                continue
+        result["attached"] += 1
+        if dry_run:
+            # In a dry run, a book that is only in the backup would be created first.
+            continue
+        safe_name = sanitize_pdf_filename(names.get(book_id) or book.file_name or f"{book_id}.pdf")
+        with archive.open(info) as handle, tempfile.TemporaryFile() as spool:
+            while chunk := handle.read(1024 * 1024):
+                spool.write(chunk)
+            spool.seek(0)
+            book.pdf.save(safe_name, File(spool, name=safe_name), save=False)
+        book.file_name = book.file_name or safe_name
+        book.file_size = info.file_size
+        book.file_type = "application/pdf"
+        book.save(update_fields=["pdf", "file_name", "file_size", "file_type", "updated_at"])
+    return result
 
 
 @csrf_exempt
@@ -473,4 +559,39 @@ def backup_restore(request):
 
     dry_run = request.GET.get("dry_run") in ("1", "true", "yes")
     summary = apply_backup_restore(data, dry_run=dry_run)
+    return json_response({"dryRun": dry_run, "summary": summary})
+
+
+@csrf_exempt
+def backup_restore_zip(request):
+    """Restore a full backup ZIP (JSON + PDFs) uploaded as multipart ``archive``."""
+    if request.method == "OPTIONS":
+        return options_response()
+    if request.method != "POST":
+        return json_response({"error": "Method not allowed."}, status=405)
+
+    uploaded = request.FILES.get("archive")
+    if not uploaded:
+        return json_response({"error": "Choose a QuoteBook full-backup ZIP file."}, status=400)
+    if uploaded.size > max_backup_zip_bytes():
+        return json_response({"error": "The backup archive is too large."}, status=413)
+    if not zipfile.is_zipfile(uploaded):
+        return json_response({"error": "This file is not a ZIP archive."}, status=400)
+    uploaded.seek(0)
+
+    dry_run = request.GET.get("dry_run") in ("1", "true", "yes")
+    try:
+        with zipfile.ZipFile(uploaded) as archive:
+            payload, pdfs = _read_zip_backup(archive)
+            if not isinstance(payload, dict):
+                return json_response({"error": "Unsupported backup format."}, status=400)
+            validation_error = validate_backup_payload(payload)
+            if validation_error:
+                return json_response({"error": validation_error}, status=400)
+            summary = apply_backup_restore(payload, dry_run=dry_run)
+            summary["pdfs"] = _attach_zip_pdfs(archive, payload, pdfs, dry_run)
+    except ValueError as error:
+        return json_response({"error": str(error)}, status=400)
+    except zipfile.BadZipFile:
+        return json_response({"error": "The ZIP archive is damaged."}, status=400)
     return json_response({"dryRun": dry_run, "summary": summary})

@@ -15,6 +15,7 @@ urlpatterns = [
     path("backup/", backup_views.backup_export, name="backup_export"),
     path("backup/full.zip", backup_views.backup_export_zip, name="backup_export_zip"),
     path("backup/restore/", backup_views.backup_restore, name="backup_restore"),
+    path("backup/restore-zip/", backup_views.backup_restore_zip, name="backup_restore_zip"),
     path("stats/", views.library_stats, name="library_stats"),
     path("books/", views.books_collection, name="books_collection"),
     path("books/<str:book_id>/", views.book_detail, name="book_detail"),
