@@ -1,4 +1,4 @@
-import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap } from './writing-store.js';
+import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap, searchPageText } from './writing-store.js';
 import { openPdfDocument, renderPdfPage } from './pdf-view.js';
 import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
@@ -756,4 +756,97 @@ document.addEventListener('click', async event => {
       download('quotebook-quotes.md', documentMarkdown({ title: 'Quote library', content }));
     }
   } catch (error) { button.disabled = false; status(error); }
+});
+
+// ---------- Phase 4: Global Cmd/Ctrl+K Command Palette ----------
+function openCommandPalette() {
+  if (document.querySelector('[data-command-palette]')) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'writing-dialog command-palette';
+  dialog.dataset.commandPalette = '';
+  dialog.setAttribute('aria-labelledby', 'command-palette-title');
+  dialog.innerHTML = `<div class="command-palette-shell">
+    <div class="section-header">
+      <h2 id="command-palette-title">Quick jump</h2>
+      <button class="dialog-close" type="button" aria-label="Close quick jump" data-close-palette>×</button>
+    </div>
+    <label class="field-label"><span class="sr-only">Search documents, quotes, synthesis cards, and books</span>
+      <input class="field-input" type="search" data-palette-input placeholder="Jump to a document, quote, synthesis card, or PDF…">
+    </label>
+    <div class="palette-results" data-palette-results role="list"></div>
+  </div>`;
+  document.body.append(dialog);
+
+  const input = dialog.querySelector('[data-palette-input]');
+  const resultsSlot = dialog.querySelector('[data-palette-results]');
+
+  const render = async () => {
+    const q = (input.value || '').trim().toLowerCase();
+    const items = [];
+
+    for (const doc of documentsCache || []) {
+      if (!q || `${doc.title} ${documentText(doc.content)}`.toLowerCase().includes(q)) {
+        items.push({ kind: 'Document', title: doc.title, meta: 'Writing desk', href: `editor.html?id=${encodeURIComponent(doc.id)}` });
+      }
+    }
+    for (const c of clusters || []) {
+      if (!q || `${c.title} ${c.claimNote || ''}`.toLowerCase().includes(q)) {
+        items.push({ kind: 'Synthesis', title: c.title, meta: `${(c.items || []).length} passages`, href: 'synthesis.html' });
+      }
+    }
+    for (const b of books || []) {
+      if (!q || `${b.title} ${b.author || ''}`.toLowerCase().includes(q)) {
+        items.push({ kind: 'Book', title: b.title, meta: b.author || `Page ${b.currentPage || 1}`, href: `reader.html?id=${encodeURIComponent(b.id)}` });
+      }
+    }
+    for (const quote of (quotes || []).slice(0, 60)) {
+      if (!q || `${quote.quote} ${quote.note || ''} ${quote.sourceTitle || ''}`.toLowerCase().includes(q)) {
+        const href = quote.kind === 'pdf'
+          ? `reader.html?id=${encodeURIComponent(quote.bookId)}&page=${encodeURIComponent(quote.page || 1)}&mode=quotes`
+          : 'notes.html';
+        items.push({ kind: 'Quote', title: (quote.quote || '').slice(0, 90), meta: citation(quote), href });
+      }
+    }
+    if (q.length >= 2) {
+      const pageHits = await searchPageText(q);
+      for (const hit of pageHits.slice(0, 8)) {
+        const b = books.find(bk => String(bk.id) === String(hit.bookId));
+        items.push({
+          kind: 'PDF text',
+          title: hit.snippet,
+          meta: `${b?.title || 'Book'} · p. ${hit.page}`,
+          href: `reader.html?id=${encodeURIComponent(hit.bookId)}&page=${encodeURIComponent(hit.page)}`,
+        });
+      }
+    }
+
+    const visible = items.slice(0, 18);
+    resultsSlot.innerHTML = visible.length
+      ? visible.map(it => `<a class="palette-row" role="listitem" href="${it.href}"><span class="note-type">${html(it.kind)}</span><div><strong>${html(it.title)}</strong><small>${html(it.meta)}</small></div></a>`).join('')
+      : '<p class="empty-state">No matching documents, quotes, or books.</p>';
+  };
+
+  input.oninput = render;
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      const firstLink = resultsSlot.querySelector('a.palette-row');
+      if (firstLink) {
+        event.preventDefault();
+        dialog.close();
+        location.href = firstLink.href;
+      }
+    }
+  };
+  dialog.querySelector('[data-close-palette]').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  render();
+  dialog.showModal();
+  input.focus();
+}
+
+document.addEventListener('keydown', (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    readyPromise.then(() => openCommandPalette());
+  }
 });

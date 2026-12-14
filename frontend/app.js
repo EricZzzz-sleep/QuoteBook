@@ -1,5 +1,6 @@
-import { openNotebookDatabase, readOcrCache, writeOcrCache } from "./writing-store.js";
-import { initializeWorkspace, refreshWorkspace, getCitationIndex, getBookCitationMap } from "./workspace.js";
+import { openNotebookDatabase, readOcrCache, writeOcrCache, savePageText } from "./writing-store.js";
+import { initializeWorkspace, refreshWorkspace, getCitationIndex, getBookCitationMap, getClustersCache } from "./workspace.js";
+import { openPdfDocument, renderPdfPage, renderAnchorOverlays, highlightMatchingTextInLayer } from "./pdf-view.js";
 import { debounce, escapeHtml, safeFileName, todayKey } from "./lib/util.js";
 
 const BOOK_STORE = "books";
@@ -1461,14 +1462,35 @@ async function renderReader() {
   const pageQuotesPanel = document.querySelector("[data-page-quotes-panel]");
   const pageQuotesList = document.querySelector("[data-reader-page-quotes]");
   const textLayer = document.querySelector("#textLayer");
+  const highlightLayer = document.querySelector("#pdfHighlightLayer");
   const textLayerStatus = document.querySelector("#textLayerStatus");
   const saveSelectedQuote = document.querySelector("#saveSelectedQuote");
+  const readerSearchInput = document.querySelector("[data-reader-search]");
+  const readerSearchBtn = document.querySelector("[data-reader-search-btn]");
+  const readerSearchResults = document.querySelector("[data-reader-search-results]");
+  const toggleCompareBtn = document.querySelector("[data-toggle-compare]");
+  const comparePane = document.querySelector("[data-compare-pane]");
+  const compareSourceSelect = document.querySelector("[data-compare-source]");
+  const compareCloseBtn = document.querySelector("[data-close-compare]");
+  const comparePdfNav = document.querySelector("[data-compare-pdf-nav]");
+  const comparePrevBtn = document.querySelector("[data-compare-prev]");
+  const compareNextBtn = document.querySelector("[data-compare-next]");
+  const comparePageLabel = document.querySelector("[data-compare-page-label]");
+  const compareStage = document.querySelector("[data-compare-stage]");
+  const compareCanvas = document.querySelector("[data-compare-canvas]");
+  const compareTextLayer = document.querySelector("[data-compare-text-layer]");
+  const compareSynthesisList = document.querySelector("[data-compare-synthesis]");
+  const readerWorkspace = document.querySelector(".reader-workspace");
   const context = canvas.getContext("2d");
   const pdfFrame = canvas.parentElement;
   const pdfStage = canvas.closest(".pdf-stage");
   let zoomLevel = 1;
   let lastPinchDistance = null;
   let currentSelectedQuote = "";
+  let currentSelectedAnchor = null;
+  let activeSearchHighlight = "";
+  let focusedQuoteId = "";
+  let compareState = { open: false, pdf: null, book: null, page: 1 };
   let renderedPageSize = { width: 0, height: 0 };
   let lastReadingTick = document.visibilityState === "visible" ? Date.now() : null;
   let pendingReadingSeconds = 0;
@@ -1539,6 +1561,39 @@ async function renderReader() {
       bookId: book.id,
       canDelete: true,
     })).join("");
+    if (focusedQuoteId) {
+      const card = pageQuotesList.querySelector(`[data-quote-id="${CSS.escape(focusedQuoteId)}"]`);
+      if (card) {
+        card.classList.add("is-focused");
+        card.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
+  function renderPageHighlights() {
+    if (!highlightLayer) return;
+    const width = renderedPageSize.width || canvas.clientWidth || canvas.width;
+    const height = renderedPageSize.height || canvas.clientHeight || canvas.height;
+    const notes = Array.isArray(book.notes) ? book.notes : [];
+    const pageNotes = notes.filter((note) => getNotePage(note.page) === currentPage);
+    const anchorItems = [];
+    for (const note of pageNotes) {
+      const rects = (note.anchor?.rects || []).filter((r) => Number(r.page || currentPage) === currentPage);
+      if (rects.length) {
+        anchorItems.push({
+          quoteId: String(note.id || ""),
+          quote: note.quote || "",
+          color: book.color || "cover-teal",
+          rects,
+        });
+      } else if (note.anchor?.textQuote?.exact) {
+        highlightMatchingTextInLayer(textLayer, note.anchor.textQuote.exact, book.color || "cover-teal");
+      }
+    }
+    renderAnchorOverlays(highlightLayer, anchorItems, width, height, (item) => {
+      focusedQuoteId = item.quoteId;
+      setReaderMode("quotes");
+    });
   }
 
   function refreshKeywordTools() {
@@ -1560,6 +1615,7 @@ async function renderReader() {
       book.notes = book.notes.filter((note) => String(note.id) !== String(quoteId));
     }
     renderPageQuotes();
+    renderPageHighlights();
   });
 
   window.addEventListener("reading-tracker:quote-updated", (event) => {
@@ -1569,6 +1625,7 @@ async function renderReader() {
       book.notes = updatedBook.notes;
     }
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
   });
 
@@ -1624,6 +1681,8 @@ async function renderReader() {
     pdfFrame.style.width = `${width}px`;
     pdfFrame.style.height = `${height}px`;
     currentSelectedQuote = "";
+    currentSelectedAnchor = null;
+    if (highlightLayer) highlightLayer.innerHTML = "";
     saveSelectedQuote.hidden = true;
   }
 
@@ -1631,12 +1690,41 @@ async function renderReader() {
     textLayerStatus.textContent = value;
   }
 
+  function captureSelectionAnchor(range, exactText) {
+    const base = canvas.getBoundingClientRect();
+    if (!base.width || !base.height) return null;
+    const rawRects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+    const rects = rawRects.slice(0, 64).map((r) => ({
+      page: currentPage,
+      x: Math.min(Math.max((r.left - base.left) / base.width, 0), 1),
+      y: Math.min(Math.max((r.top - base.top) / base.height, 0), 1),
+      w: Math.min(Math.max(r.width / base.width, 0), 1),
+      h: Math.min(Math.max(r.height / base.height, 0), 1),
+    }));
+    const fullText = normalizeCaptureText(textLayer.textContent || "");
+    const idx = fullText.indexOf(exactText);
+    const prefix = idx > 0 ? fullText.slice(Math.max(0, idx - 32), idx) : "";
+    const suffix = idx >= 0 ? fullText.slice(idx + exactText.length, idx + exactText.length + 32) : "";
+    return {
+      rects,
+      textQuote: { exact: exactText.slice(0, 2000), prefix, suffix },
+    };
+  }
+
   function getSelectedQuoteFromLayer() {
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount) return "";
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+      currentSelectedAnchor = null;
+      return "";
+    }
     const range = selection.getRangeAt(0);
-    if (!textLayer.contains(range.commonAncestorContainer)) return "";
-    return normalizeCaptureText(selection.toString());
+    if (!textLayer.contains(range.commonAncestorContainer)) {
+      currentSelectedAnchor = null;
+      return "";
+    }
+    const exact = normalizeCaptureText(selection.toString());
+    currentSelectedAnchor = exact ? captureSelectionAnchor(range, exact) : null;
+    return exact;
   }
 
   function refreshSelectionAction() {
@@ -1667,6 +1755,8 @@ async function renderReader() {
     const items = textContent.items.filter((item) => normalizeCaptureText(item.str || ""));
     const meaningfulText = normalizeCaptureText(items.map((item) => item.str).join(" "));
     if (meaningfulText.length < 8) return false;
+
+    savePageText(book.id, currentPage, meaningfulText).catch(() => {});
 
     items.forEach((item) => {
       const transform = pdfjs.Util.transform(viewport.transform, item.transform);
@@ -1730,6 +1820,7 @@ async function renderReader() {
 
     if (!words.length) return false;
     await writeOcrCache(book.id, pageNumber, words);
+    savePageText(book.id, pageNumber, words.map((w) => w.text).join(" ")).catch(() => {});
     renderOcrTextLayer(words);
     setTextLayerStatus("Selectable text from OCR.");
     return true;
@@ -1766,6 +1857,10 @@ async function renderReader() {
 
     const viewport = await renderPageToCanvas(page, canvas, context, scale);
     await renderSelectableText(page, viewport, currentPage);
+    renderPageHighlights();
+    if (activeSearchHighlight) {
+      highlightMatchingTextInLayer(textLayer, activeSearchHighlight, book.color || "cover-teal");
+    }
 
     const percent = Math.round((currentPage / pdf.numPages) * 100);
     if (pageJumpInput && document.activeElement !== pageJumpInput) {
@@ -1901,16 +1996,20 @@ async function renderReader() {
     noteForm.elements.quote.value = quote;
     const note = normalizeCaptureText(noteForm.elements.note.value);
     const tags = normalizeTags(noteForm.elements.tags?.value || "");
-    const saved = await addBookCapture(book.id, "notes", { quote, note, tags, page: currentPage });
+    const payload = { quote, note, tags, page: currentPage };
+    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
+    currentSelectedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
     await refreshCurrentPage();
   });
@@ -1938,19 +2037,139 @@ async function renderReader() {
     const tags = normalizeTags(noteForm.elements.tags?.value || "");
     if (!quote) return;
 
-    const saved = await addBookCapture(book.id, "notes", { quote, note, tags, page: currentPage });
+    const payload = { quote, note, tags, page: currentPage };
+    if (currentSelectedAnchor) payload.anchor = currentSelectedAnchor;
+    const saved = await addBookCapture(book.id, "notes", payload);
     if (saved) {
       if (!Array.isArray(book.notes)) book.notes = [];
       book.notes = [saved, ...book.notes.filter((entry) => entry.id !== saved.id)];
     }
+    currentSelectedAnchor = null;
     noteForm.reset();
     window.getSelection()?.removeAllRanges();
     refreshSelectionAction();
     setTextLayerStatus("Quote saved.");
     renderPageQuotes();
+    renderPageHighlights();
     refreshKeywordSource();
     await refreshCurrentPage();
   });
+
+  // In-book full-text search
+  async function runInBookSearch() {
+    if (!readerSearchInput || !readerSearchResults) return;
+    const query = readerSearchInput.value.trim();
+    activeSearchHighlight = query;
+    if (!query) {
+      readerSearchResults.hidden = true;
+      readerSearchResults.innerHTML = "";
+      return;
+    }
+    const needle = query.toLowerCase();
+    const hits = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const pageObj = await pdf.getPage(p);
+      const tc = await pageObj.getTextContent();
+      const pageStr = normalizeCaptureText(tc.items.map((it) => it.str || "").join(" "));
+      if (pageStr) savePageText(book.id, p, pageStr).catch(() => {});
+      const idx = pageStr.toLowerCase().indexOf(needle);
+      if (idx !== -1) {
+        const start = Math.max(0, idx - 30);
+        const end = Math.min(pageStr.length, idx + needle.length + 50);
+        hits.push({ page: p, snippet: pageStr.slice(start, end) });
+      }
+    }
+    readerSearchResults.hidden = false;
+    readerSearchResults.innerHTML = hits.length
+      ? hits.map((h) => `<button class="reader-search-hit" type="button" data-jump-search-page="${h.page}"><strong>Page ${h.page}</strong><span>${escapeHtml(h.snippet)}</span></button>`).join("")
+      : `<p class="reader-search-empty">No matches for "${escapeHtml(query)}" in this PDF.</p>`;
+  }
+
+  readerSearchBtn?.addEventListener("click", runInBookSearch);
+  readerSearchInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      runInBookSearch();
+    }
+  });
+  readerSearchResults?.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-jump-search-page]");
+    if (!btn) return;
+    await drawPage(Number(btn.dataset.jumpSearchPage));
+  });
+
+  // Compare Split View
+  async function renderComparePage(pageNum) {
+    if (!compareState.pdf || !compareCanvas) return;
+    const width = Math.max((compareStage?.clientWidth || 380) - 16, 200);
+    const rendered = await renderPdfPage({
+      pdf: compareState.pdf,
+      pageNumber: pageNum,
+      canvas: compareCanvas,
+      textLayer: compareTextLayer,
+      maxWidth: width,
+      maxHeight: 540,
+      zoom: 1,
+    });
+    compareState.page = rendered.pageNumber;
+    const frame = compareCanvas.parentElement;
+    if (frame) {
+      frame.style.width = `${rendered.width}px`;
+      frame.style.height = `${rendered.height}px`;
+    }
+    comparePageLabel.textContent = `Page ${rendered.pageNumber} of ${compareState.pdf.numPages}`;
+    comparePrevBtn.disabled = rendered.pageNumber <= 1;
+    compareNextBtn.disabled = rendered.pageNumber >= compareState.pdf.numPages;
+  }
+
+  async function loadCompareSource(choice) {
+    if (!compareStage || !compareSynthesisList) return;
+    if (choice === "__synthesis__") {
+      compareStage.hidden = true;
+      comparePdfNav.hidden = true;
+      compareSynthesisList.hidden = false;
+      const cards = getClustersCache();
+      compareSynthesisList.innerHTML = cards.length
+        ? cards.map((c) => `<article class="synthesis-card compact"><strong>${escapeHtml(c.title)}</strong>${c.claimNote ? `<p>${escapeHtml(c.claimNote)}</p>` : ""}</article>`).join("")
+        : `<p class="empty-state">No synthesis cards yet.</p>`;
+      return;
+    }
+    const targetBook = keywordSuggestionBooks.find((b) => String(b.id) === String(choice));
+    if (!targetBook) return;
+    compareSynthesisList.hidden = true;
+    compareStage.hidden = false;
+    comparePdfNav.hidden = false;
+    comparePageLabel.textContent = "Loading…";
+    try {
+      compareState.book = targetBook;
+      compareState.pdf = await openPdfDocument(targetBook);
+      await renderComparePage(targetBook.currentPage || 1);
+    } catch (err) {
+      comparePageLabel.textContent = err.message || "Could not load PDF";
+    }
+  }
+
+  async function setCompareOpen(open) {
+    if (!comparePane || !toggleCompareBtn) return;
+    compareState.open = open;
+    comparePane.hidden = !open;
+    readerWorkspace?.classList.toggle("is-comparing", open);
+    toggleCompareBtn.setAttribute("aria-pressed", String(open));
+    if (open && compareSourceSelect) {
+      const otherBooks = keywordSuggestionBooks.filter((b) => String(b.id) !== String(book.id) && (b.pdfUrl || b.pdfBlob));
+      compareSourceSelect.innerHTML = [
+        ...otherBooks.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.title)}</option>`),
+        `<option value="__synthesis__">Synthesis cards</option>`,
+      ].join("");
+      await loadCompareSource(compareSourceSelect.value);
+    }
+  }
+
+  toggleCompareBtn?.addEventListener("click", () => setCompareOpen(!compareState.open));
+  compareCloseBtn?.addEventListener("click", () => setCompareOpen(false));
+  compareSourceSelect?.addEventListener("change", () => loadCompareSource(compareSourceSelect.value));
+  comparePrevBtn?.addEventListener("click", () => compareState.pdf && renderComparePage(compareState.page - 1));
+  compareNextBtn?.addEventListener("click", () => compareState.pdf && renderComparePage(compareState.page + 1));
 
   window.addEventListener("resize", () => {
     window.clearTimeout(window.readerResizeTimer);

@@ -3244,3 +3244,163 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
     display: grid;
   }
 }
+
+/* Phase 4: Persistent PDF highlight focus, in-book search, Compare split view, and Command Palette */
+.quote-card.is-focused {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 2px rgba(45, 111, 104, 0.25);
+}
+
+.reader-search-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.reader-search-bar input {
+  flex: 1;
+  min-width: 0;
+}
+
+.reader-search-results {
+  display: grid;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 8px;
+  margin-top: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.reader-search-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--surface-strong);
+  font-size: 0.84rem;
+}
+
+.reader-search-hit:hover {
+  border-color: var(--teal);
+}
+
+.reader-search-empty {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.reader-workspace.is-comparing {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px;
+}
+
+.compare-pane {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-strong);
+}
+
+.compare-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compare-select-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.compare-pdf-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.compare-stage {
+  overflow: auto;
+  max-height: 580px;
+  padding: 8px;
+  border-radius: 8px;
+  background: #eceae4;
+  border: 1px solid var(--line);
+}
+
+.compare-frame {
+  position: relative;
+  margin: 0 auto;
+}
+
+.compare-synthesis-list {
+  display: grid;
+  gap: 10px;
+  max-height: 580px;
+  overflow-y: auto;
+}
+
+.command-palette {
+  width: min(580px, calc(100vw - 24px));
+}
+
+.command-palette-shell {
+  display: grid;
+  gap: 12px;
+}
+
+.palette-results {
+  display: grid;
+  gap: 6px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.palette-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.palette-row:hover,
+.palette-row:focus-visible {
+  border-color: var(--teal);
+  background: var(--surface-strong);
+}
+
+.palette-row div {
+  display: grid;
+  min-width: 0;
+}
+
+.palette-row strong {
+  font-size: 0.92rem;
+}
+
+.palette-row small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 1100px) {
+  .reader-workspace.is-comparing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

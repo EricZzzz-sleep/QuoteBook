@@ -1,6 +1,6 @@
 const DATABASE = 'reading-tracker';
-const VERSION = 4;
-const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources', 'synthesisClusters'];
+const VERSION = 5;
+const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources', 'synthesisClusters', 'pageText'];
 const OCR_CACHE_LIMIT = 200;
 let databasePromise;
 
@@ -80,6 +80,37 @@ export async function writeOcrCache(bookId, pageNumber, words) {
     }
   } catch {
     // Ignore storage quota issues for OCR cache
+  }
+}
+
+export async function savePageText(bookId, pageNumber, text) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!bookId || !cleaned) return;
+  const id = `${bookId}:${pageNumber}`;
+  try {
+    await transact('pageText', 'readwrite', s => s.put({ id, bookId: String(bookId), page: Number(pageNumber), text: cleaned, updatedAt: Date.now() }));
+  } catch {
+    // Ignore storage quota issues for page text cache
+  }
+}
+
+export async function searchPageText(query, bookId = null) {
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return [];
+  try {
+    const all = await transact('pageText', 'readonly', s => s.getAll());
+    return all
+      .filter(entry => (!bookId || String(entry.bookId) === String(bookId)) && String(entry.text || '').toLowerCase().includes(needle))
+      .slice(0, 30)
+      .map(entry => {
+        const lower = entry.text.toLowerCase();
+        const idx = lower.indexOf(needle);
+        const start = Math.max(0, idx - 40);
+        const end = Math.min(entry.text.length, idx + needle.length + 60);
+        return { bookId: entry.bookId, page: entry.page, snippet: entry.text.slice(start, end) };
+      });
+  } catch {
+    return [];
   }
 }
 

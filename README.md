@@ -6,19 +6,16 @@ Save passages from uploaded PDFs or paste a quote from anywhere with its source 
 
 ## Features
 
-- Write notes and drafts without uploading a PDF.
-- Format documents with headings, bold, italic, links, lists, and blockquotes, with undo and redo.
-- Search documents by title and content on the writing desk.
-- Capture quotes from PDFs or paste passages with optional source title, author, and page.
-- Edit quote text, annotations, keywords, and page information with explicit Save and Cancel controls.
-- Search and filter quotes across sources while writing; view all quotes or those used in the current document.
-- Insert sourced quote blocks at your writing position. Existing copies stay unchanged when a library quote is edited or removed; **Update from source** explicitly refreshes a copy.
-- Open a cited PDF page and return to your draft, with its writing position preserved.
-- Save drafts automatically, with local recovery copies and retry controls when a backend save fails.
-- Export formatted documents or the quote library, including annotations, as Markdown.
-- Export a JSON backup containing documents, quote snapshots, manual quotes, existing projects, and reading metadata. PDF files are not included.
-- Continue using your PDF shelf, saved page positions, quote capture, and per-book quote PDF export.
-- Use the source panel as a keyboard-accessible drawer on small screens.
+- **Cross-text Writing Studio**: Draft rich-text notes with headings, bold, italic, links, lists, blockquotes, undo/redo, and autosave with local recovery and `409` conflict protection.
+- **Sourced Quote Blocks & Inline Multi-Source Citations**: Insert immutable quote snapshots (`sourcedQuote`) with explicit **Update from source**, or type `@` / click **@ Cite** to drop compact, color-coded inline multi-source pills like `[Ishiguro, p. 2; Arendt, p. 118]`.
+- **Live Source Peek**: Click any citation pill or quote block to inspect the exact highlighted PDF page inside the editor's right rail without losing your writing cursor or scroll position.
+- **The Synthesis Table (`synthesis.html`)**: Compare themes across books and manual sources in a **Themes × Sources Matrix** (with multi-tag AND/OR filtering, dashed gap indicators, and mobile grouped list view), send entire theme rows into drafts, and build reusable **Synthesis Cards** linking 2–5 passages with explicit relationship labels (*Supports*, *Contrasts*, *Nuances*, *Same theme*) and your bridge analysis.
+- **Bidirectional Backlinks & Multi-Style Bibliographies**: See `Cited in` backlinks on quotes and shelf books; export drafts with deduplicated References in Markdown, APA 7, MLA 9, Chicago, or BibTeX.
+- **Deep PDF Reading Room**: Persistent zoom-invariant highlight anchors, in-book full-text search, side-by-side **Compare** split view, local offline Tesseract OCR (`eng`), and per-book quote PDF export.
+- **Global Quick Jump (`Cmd/Ctrl+K`)**: Instant keyboard search across documents, quotes, synthesis cards, books, and cached PDF page text.
+- **100% Local-First & Offline-Complete**: PDF.js, jsPDF, Tesseract.js (+ English traineddata), Tiptap 3, and Literata/DM Sans WOFF2 fonts are all bundled locally—zero runtime CDN dependencies.
+- **Backup v3 & Safe Restore**: Export JSON (v3) or full ZIP backups (including PDFs) and restore with dry-run previews, conflict-preserving copies, and PDF re-attachment for metadata-only restores.
+- **Local Security & Desktop Origin Stability**: Same-origin API middleware blocks cross-site/cross-origin mutations; Electron persists a dedicated local port (`47821`), enforces a single-instance lock, and serves Django via Waitress (`DEBUG=False`).
 
 Existing assignment projects become documents once, preserving their collected quote order. The original project data remains in browser storage. Reading goals and review-status controls are no longer shown; historical reading data and bookmarks remain intact.
 
@@ -108,8 +105,9 @@ cd backend
 
 - Writing desk: `http://localhost:8000/`
 - Document editor: opened from the writing desk (`editor.html?id=…`)
-- Shelf: `http://localhost:8000/shelf.html`
+- Synthesis table: `http://localhost:8000/synthesis.html`
 - Quote library: `http://localhost:8000/notes.html`
+- Shelf: `http://localhost:8000/shelf.html`
 - Old Study links redirect to the writing desk.
 - Book quotes: opened from the PDF reader
 - PDF reader: opened from Shelf or a quote link
@@ -146,11 +144,25 @@ The editor writes a recovery copy on each change before sending serialized backe
 
 Browser-only documents remain on their original browser origin. There is no cloud sync or cross-device collaboration. Keep the same hostname and port to return to the same browser notebook.
 
-## Testing
+## Testing & Verification Harness
+
+```bash
+# Fast static + backend checks (L1 + L2)
+make harness-fast
+
+# Full 4-layer verification harness (L1-L4: hygiene, backend security/concurrency/API,
+# dual-network Playwright E2E + axe-core WCAG 2.1 AA, Electron policy & Waitress smoke)
+make harness
+```
+
+Individual commands:
 
 ```bash
 .venv/bin/python backend/manage.py test books
+npm run build:vendor
+npm run build:editor
 npm run check:frontend
+npm run check:desktop
 npx playwright install chromium
 npm run test:browser
 ```

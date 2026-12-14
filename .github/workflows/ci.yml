@@ -7,7 +7,7 @@ on:
 
 jobs:
   harness:
-    name: Verification Harness (Phase 0)
+    name: Verification Harness (Phase 4)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run full harness
-        run: python scripts/harness.py --all --phase 0
+        run: python scripts/harness.py --all --phase 4
       - name: Upload harness report
         if: always()
         uses: actions/upload-artifact@v4

@@ -49,6 +49,7 @@
         </div>
         <div class="topbar-actions">
           <a class="primary-action link-action" data-back-to-draft hidden>← Back to draft</a>
+          <button class="ghost-action" type="button" data-toggle-compare aria-pressed="false">Compare</button>
           <a class="ghost-action link-action" id="readerQuotesLink" href="notes.html">Quotes</a>
           <a class="ghost-action link-action" href="shelf.html">Back to shelf</a>
         </div>
@@ -77,16 +78,45 @@
           <div class="reader-progress" aria-hidden="true">
             <span id="readerProgressBar"></span>
           </div>
+          <div class="reader-search-bar">
+            <label class="sr-only" for="readerSearchInput">Search inside this PDF</label>
+            <input id="readerSearchInput" class="field-input" type="search" data-reader-search placeholder="Search inside this PDF…">
+            <button class="ghost-action" type="button" data-reader-search-btn>Find</button>
+          </div>
+          <div class="reader-search-results" data-reader-search-results hidden></div>
           <p class="text-layer-status" id="textLayerStatus">Preparing selectable text...</p>
 
           <div class="pdf-stage">
             <div class="pdf-page-frame">
               <canvas id="pdfCanvas"></canvas>
+              <div class="pdf-highlight-layer" id="pdfHighlightLayer"></div>
               <div role="group" class="text-layer" id="textLayer" aria-label="Selectable page text"></div>
               <button class="selection-action" id="saveSelectedQuote" type="button" hidden>Save quote</button>
             </div>
             <p class="empty-state" id="readerMessage">Loading PDF...</p>
           </div>
+        </section>
+
+        <section class="compare-pane" data-compare-pane hidden aria-label="Compare source">
+          <div class="compare-header">
+            <label class="compare-select-label">
+              <span class="sr-only">Choose source to compare</span>
+              <select class="field-input" data-compare-source></select>
+            </label>
+            <button class="ghost-action" type="button" data-close-compare>Close</button>
+          </div>
+          <div class="compare-pdf-nav" data-compare-pdf-nav hidden>
+            <button class="ghost-action" type="button" data-compare-prev>Previous</button>
+            <span data-compare-page-label>Page 1</span>
+            <button class="ghost-action" type="button" data-compare-next>Next</button>
+          </div>
+          <div class="compare-stage" data-compare-stage>
+            <div class="pdf-page-frame compare-frame">
+              <canvas data-compare-canvas></canvas>
+              <div class="text-layer" data-compare-text-layer></div>
+            </div>
+          </div>
+          <div class="compare-synthesis-list" data-compare-synthesis hidden></div>
         </section>
 
         <section class="capture-panel" aria-label="Reading captures">

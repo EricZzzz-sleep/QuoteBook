@@ -199,5 +199,5 @@ test('IndexedDB upgrades cleanly from v2 to v3 without losing data', async ({ pa
     db.close();
     return { v, hasOcr };
   });
-  expect(version).toEqual({ v: 4, hasOcr: true });
+  expect(version).toEqual({ v: 5, hasOcr: true });
 });

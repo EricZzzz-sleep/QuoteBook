@@ -13,10 +13,10 @@ run:
 	QUOTEBOOK_DEBUG=1 PORT=$(PORT) $(PYTHON) run.py
 
 harness:
-	$(PYTHON) scripts/harness.py --all --phase 0
+	$(PYTHON) scripts/harness.py --all --phase 4
 
 harness-fast:
-	$(PYTHON) scripts/harness.py --fast --phase 0
+	$(PYTHON) scripts/harness.py --fast --phase 4
 
 desktop-check:
 	node --check desktop/main.js
