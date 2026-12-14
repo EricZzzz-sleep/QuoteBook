@@ -8,7 +8,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .citations import content_has_inline_citation
 from .models import ManualQuote, SOURCE_COLORS, Source, WritingDocument
-from .views import BIBLIO_FIELDS, clean_text, json_body_or_error, json_response, options_response
+from .views import BIBLIO_FIELDS, MAX_QUOTE_CHARS, QUOTE_TOO_LONG, clean_text, json_body_or_error, json_response, options_response
 
 
 NODE_TYPES = {"doc", "paragraph", "heading", "text", "bulletList", "orderedList", "listItem", "blockquote", "hardBreak", "sourcedQuote", "inlineCitation"}
@@ -18,8 +18,8 @@ INLINE_ITEM_LIMITS = {
     "quoteId": 80,
     "bookId": 80,
     "kind": 16,
-    "quote": 5000,
-    "note": 5000,
+    "quote": MAX_QUOTE_CHARS,
+    "note": MAX_QUOTE_CHARS,
     "sourceTitle": 160,
     "author": 120,
     "color": 40,
@@ -266,6 +266,8 @@ def manual_fields(data):
             fields[target] = clean_text(data[key], limit)
     if "quote" in fields and not fields["quote"]:
         return None, "Quote text is required."
+    if any(len(fields.get(key) or "") > MAX_QUOTE_CHARS for key in ("quote", "note")):
+        return None, QUOTE_TOO_LONG
     if "tags" in data:
         tags = data["tags"].split(",") if isinstance(data["tags"], str) else data["tags"]
         if not isinstance(tags, list):
