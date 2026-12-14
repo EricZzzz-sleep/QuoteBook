@@ -138,3 +138,20 @@ class ManualQuote(models.Model):
 
     class Meta:
         ordering = ["-updated_at"]
+
+
+class SynthesisCluster(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=160)
+    claim_note = models.TextField(blank=True, default="")
+    tags = models.JSONField(default=list)
+    items = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return self.title

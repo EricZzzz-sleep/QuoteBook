@@ -25,9 +25,11 @@ function pdfBuffer(title = 'Source') {
 }
 
 async function clearBackend(request) {
-  for (const [path, key] of [['documents', 'documents'], ['manual-quotes', 'quotes'], ['books', 'books']]) {
-    const data = await (await request.get(`/api/${path}/`)).json();
-    for (const record of data[key]) await request.delete(`/api/${path}/${record.id}/`);
+  for (const [path, key] of [['documents', 'documents'], ['clusters', 'clusters'], ['manual-quotes', 'quotes'], ['sources', 'sources'], ['books', 'books']]) {
+    const res = await request.get(`/api/${path}/`);
+    if (!res.ok()) continue;
+    const data = await res.json();
+    for (const record of data[key] || []) await request.delete(`/api/${path}/${record.id}/`);
   }
 }
 

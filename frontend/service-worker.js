@@ -1,7 +1,8 @@
-const CACHE_NAME = "writing-notebook-v10";
+const CACHE_NAME = "writing-notebook-v11";
 const APP_SHELL = [
   "./",
   "./index.html",
+  "./synthesis.html",
   "./shelf.html",
   "./notes.html",
   "./quotes.html",

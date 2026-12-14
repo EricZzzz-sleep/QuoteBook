@@ -1,6 +1,6 @@
 const DATABASE = 'reading-tracker';
-const VERSION = 3;
-const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources'];
+const VERSION = 4;
+const STORES = ['books', 'documents', 'manualQuotes', 'writingMeta', 'ocrCache', 'sources', 'synthesisClusters'];
 const OCR_CACHE_LIMIT = 200;
 let databasePromise;
 
@@ -351,6 +351,67 @@ export class WritingStore {
   listDocuments() { return this.listRecords('documents', '/api/documents/', 'documents'); }
   listManualQuotes() { return this.listRecords('manualQuotes', '/api/manual-quotes/', 'quotes'); }
   listSources() { return this.listRecords('sources', '/api/sources/', 'sources'); }
+  listClusters() { return this.listRecords('synthesisClusters', '/api/clusters/', 'clusters'); }
+  getCluster(id) { return transact('synthesisClusters', 'readonly', s => s.get(id)); }
+  async saveCluster(value, existing = null) {
+    const now = new Date().toISOString();
+    const id = existing?.id || crypto.randomUUID();
+    const record = {
+      ...existing,
+      ...value,
+      id,
+      storageMode: existing?.storageMode || this.mode,
+      remoteRevision: existing?.remoteRevision ?? existing?.revision ?? 0,
+      localVersion: (existing?.localVersion || 0) + 1,
+      dirty: (existing?.storageMode || this.mode) === 'backend',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    await transact('synthesisClusters', 'readwrite', s => s.put(record));
+    if (record.storageMode === 'backend') {
+      return this.flushCluster(id);
+    }
+    return record;
+  }
+  flushCluster(id) {
+    const key = `cluster:${id}`;
+    if (this.flushes.has(key)) return this.flushes.get(key);
+    const promise = this.flushClusterLoop(id).finally(() => this.flushes.delete(key));
+    this.flushes.set(key, promise);
+    return promise;
+  }
+  async flushClusterLoop(id) {
+    let current;
+    while ((current = await this.getCluster(id))?.dirty) {
+      const creating = !current.remoteRevision;
+      const data = await this.request(`/api/clusters/${creating ? '' : `${encodeURIComponent(id)}/`}`, {
+        method: creating ? 'POST' : 'PATCH',
+        body: JSON.stringify({
+          id,
+          title: current.title,
+          claimNote: current.claimNote || '',
+          tags: current.tags || [],
+          items: current.items || [],
+          revision: current.remoteRevision,
+        }),
+      });
+      const remote = data.cluster;
+      await update('synthesisClusters', id, latest => latest && ({
+        ...latest,
+        ...remote,
+        storageMode: 'backend',
+        remoteRevision: remote.revision,
+        dirty: latest.localVersion !== current.localVersion,
+      }));
+    }
+    return current;
+  }
+  async deleteCluster(cluster) {
+    if (cluster.storageMode === 'backend' && (cluster.remoteRevision || cluster.revision)) {
+      await this.request(`/api/clusters/${encodeURIComponent(cluster.id)}/`, { method: 'DELETE' });
+    }
+    await transact('synthesisClusters', 'readwrite', s => s.delete(cluster.id));
+  }
   getDocument(id) { return transact('documents', 'readonly', s => s.get(id)); }
   async createDocument(title = 'Untitled document', content = emptyContent(), id = crypto.randomUUID()) {
     const now = new Date().toISOString();
@@ -417,6 +478,7 @@ export class WritingStore {
           await this.listDocuments();
           await this.listManualQuotes();
           await this.listSources();
+          await this.listClusters();
         }
         return res.summary;
       } catch (error) {
@@ -480,6 +542,13 @@ export class WritingStore {
           const copyId = crypto.randomUUID();
           await transact('documents', 'readwrite', s => s.put({ ...doc, id: copyId, title: `${doc.title || 'Untitled document'} (restored copy)`, storageMode: 'browser', dirty: false }));
         }
+      }
+    }
+    const existingClusters = new Map((await transact('synthesisClusters', 'readonly', s => s.getAll())).map(c => [String(c.id), c]));
+    for (const cluster of payload.synthesisClusters || []) {
+      if (!cluster?.id || !cluster?.title || !Array.isArray(cluster.items)) continue;
+      if (!existingClusters.has(String(cluster.id))) {
+        if (!dryRun) await transact('synthesisClusters', 'readwrite', s => s.put({ ...cluster, storageMode: 'browser', dirty: false }));
       }
     }
     return summary;

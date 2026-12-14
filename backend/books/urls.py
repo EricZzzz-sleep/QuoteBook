@@ -1,11 +1,13 @@
 from django.urls import path
 
-from . import backup_views, views, writing_views
+from . import backup_views, synthesis_views, views, writing_views
 
 
 urlpatterns = [
     path("documents/", writing_views.documents, name="documents"),
     path("documents/<str:document_id>/", writing_views.document_detail, name="document_detail"),
+    path("clusters/", synthesis_views.clusters_collection, name="clusters_collection"),
+    path("clusters/<str:cluster_id>/", synthesis_views.cluster_detail, name="cluster_detail"),
     path("manual-quotes/", writing_views.manual_quotes, name="manual_quotes"),
     path("manual-quotes/<str:quote_id>/", writing_views.manual_quote_detail, name="manual_quote_detail"),
     path("sources/", writing_views.sources_collection, name="sources_collection"),

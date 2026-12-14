@@ -13,7 +13,7 @@ import {
 } from './writing-store.js';
 
 export async function mountEditor(context) {
-  const { store, getQuotes, getBooks, getSources, reloadQuotes, editQuote, pdfView, html, download, fileName, showStatus } = context;
+  const { store, getQuotes, getBooks, getSources, getClusters, reloadQuotes, editQuote, pdfView, html, download, fileName, showStatus } = context;
   const $ = selector => document.querySelector(selector);
   const id = new URLSearchParams(location.search).get('id');
   let documentRecord = id ? await store.getDocument(id) : null;
@@ -596,6 +596,29 @@ export async function mountEditor(context) {
       }
     }
 
+    if (sourceTab === 'synthesis') {
+      const q = (sourceQuery.value || '').trim().toLowerCase();
+      const clusters = (getClusters ? getClusters() : []).filter(c => {
+        if (!q) return true;
+        const hay = `${c.title} ${c.claimNote || ''} ${(c.tags || []).join(' ')} ${(c.items || []).map(i => i.snapshot?.quote || '').join(' ')}`.toLowerCase();
+        return hay.includes(q);
+      });
+      const list = $('[data-source-results]');
+      list.innerHTML = clusters.length ? clusters.map(c => `
+        <article class="source-result synthesis-rail-card">
+          <div class="quote-card-topline"><strong>${html(c.title)}</strong><span class="note-type">${(c.items || []).length} sources</span></div>
+          ${c.claimNote ? `<p>${html(c.claimNote)}</p>` : ''}
+          <div class="synthesis-rail-items">${(c.items || []).map(it => `<span class="relation-pill relation-${html(it.relation)}">${html(it.relation)}</span> <small>${html(it.snapshot?.sourceTitle || 'Source')}</small>`).join(' · ')}</div>
+          <div class="source-result-actions">
+            <button class="ghost-action" data-insert-cluster-blocks="${html(c.id)}">Insert quotes ↙</button>
+            <button class="text-button" data-insert-cluster-inline="${html(c.id)}">Insert inline cite</button>
+          </div>
+        </article>
+      `).join('') : `<div class="source-empty"><span aria-hidden="true">❖</span><h3>No synthesis cards yet.</h3><p>Combine passages across books on the <a class="text-link" href="synthesis.html">Synthesis table</a> to insert them here.</p></div>`;
+      $('[data-source-count]').textContent = `${clusters.length} ${clusters.length === 1 ? 'card' : 'cards'}`;
+      return;
+    }
+
     const records = getQuotes().filter(q => (sourceTab !== 'used' || used.has(quoteKey(q))) && quoteMatches(q, sourceQuery.value, sourceFilter.value, tagFilter.value));
     const list = $('[data-source-results]');
     list.innerHTML = records.length ? records.map(q => `<article class="source-result"><span class="source-citation"><span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>${html(citation(q))}</span><blockquote>${html(q.quote)}</blockquote>${q.note ? `<p>${html(q.note)}</p>` : ''}<div class="source-result-actions"><button class="ghost-action" data-insert-quote="${html(quoteKey(q))}">Insert quote <span aria-hidden="true">↙</span></button><button class="text-button" data-insert-inline="${html(quoteKey(q))}">Cite inline</button><button class="text-button" data-source-edit="${html(quoteKey(q))}">Edit</button>${used.has(quoteKey(q)) ? '<span class="source-used">Used here</span>' : ''}</div></article>`).join('') : `<div class="source-empty"><span aria-hidden="true">“</span><h3>${sourceTab === 'used' ? 'Your sources will gather here.' : 'Find the words you need.'}</h3><p>${sourceTab === 'used' ? 'Insert a quote or inline citation to keep its source alongside your writing.' : 'Search another source or paste a passage into your quote library.'}</p></div>`;
@@ -626,6 +649,32 @@ export async function mountEditor(context) {
     renderSourceResults();
   });
   $('[data-source-results]').onclick = async event => {
+    const clusterBlocks = event.target.closest('[data-insert-cluster-blocks]');
+    const clusterInline = event.target.closest('[data-insert-cluster-inline]');
+    if (clusterBlocks || clusterInline) {
+      const cid = clusterBlocks?.dataset.insertClusterBlocks || clusterInline?.dataset.insertClusterInline;
+      const cluster = (getClusters ? getClusters() : []).find(c => String(c.id) === String(cid));
+      if (!cluster) return;
+      closeDrawer(false); restoreSelection();
+      const snapshots = (cluster.items || []).map(it => it.snapshot).filter(Boolean);
+      if (clusterInline) {
+        const paraContent = [];
+        if (cluster.claimNote) paraContent.push({ type: 'text', text: `${cluster.claimNote} ` });
+        else paraContent.push({ type: 'text', text: `${cluster.title} ` });
+        paraContent.push({ type: 'inlineCitation', attrs: { items: snapshots.slice(0, 8) } });
+        paraContent.push({ type: 'text', text: ' ' });
+        editor.chain().focus().insertContent([{ type: 'paragraph', content: paraContent }, { type: 'paragraph' }]).run();
+      } else {
+        const nodes = [{ type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text: cluster.title }] }];
+        if (cluster.claimNote) nodes.push({ type: 'paragraph', content: [{ type: 'text', text: cluster.claimNote }] });
+        for (const snap of snapshots) nodes.push({ type: 'sourcedQuote', attrs: snap });
+        nodes.push({ type: 'paragraph' });
+        editor.chain().focus().insertContent(nodes).run();
+      }
+      renderSourceResults();
+      return;
+    }
+
     const insert = event.target.closest('[data-insert-quote]');
     const inlineBtn = event.target.closest('[data-insert-inline]');
     const edit = event.target.closest('[data-source-edit]');

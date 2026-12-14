@@ -13,7 +13,8 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import Book, Capture, ManualQuote, SOURCE_COLORS, Source, WritingDocument
+from .models import Book, Capture, ManualQuote, SOURCE_COLORS, Source, SynthesisCluster, WritingDocument
+from .synthesis_views import cluster_fields, serialize_cluster
 from .views import (
     BIBLIO_FIELDS,
     clean_text,
@@ -71,6 +72,7 @@ def build_backup_payload(request=None) -> dict:
         "sources": [serialize_source(s) for s in Source.objects.all()],
         "documents": [serialize_document(d) for d in WritingDocument.objects.all()],
         "manualQuotes": [serialize_manual(q) for q in ManualQuote.objects.select_related("source").all()],
+        "synthesisClusters": [serialize_cluster(c) for c in SynthesisCluster.objects.all()],
         "projects": [],
     }
 
@@ -135,7 +137,7 @@ def validate_backup_payload(data: dict) -> str | None:
         return "Unsupported backup version. Expected version 1, 2, or 3."
     if data.get("app") and data.get("app") != "QuoteBook":
         return "Backup file is not a QuoteBook backup."
-    for key in ("books", "documents", "manualQuotes", "sources", "projects"):
+    for key in ("books", "documents", "manualQuotes", "sources", "synthesisClusters", "projects"):
         if key in data and not isinstance(data[key], list):
             return f"Backup field '{key}' must be a list."
     return None
@@ -143,9 +145,9 @@ def validate_backup_payload(data: dict) -> str | None:
 
 def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
     summary = {
-        "added": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0},
-        "unchanged": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0},
-        "conflicts": {"documents": 0},
+        "added": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0, "synthesisClusters": 0},
+        "unchanged": {"books": 0, "captures": 0, "sources": 0, "manualQuotes": 0, "documents": 0, "synthesisClusters": 0},
+        "conflicts": {"documents": 0, "synthesisClusters": 0},
         "conflictCopies": [],
     }
 
@@ -327,6 +329,31 @@ def apply_backup_restore(data: dict, dry_run: bool = False) -> dict:
                     summary["conflictCopies"].append({"originalId": str(did), "copyId": str(created_copy.id), "title": copy_title})
                 else:
                     summary["conflictCopies"].append({"originalId": str(did), "title": copy_title})
+
+        # 5. Synthesis Clusters
+        for raw_cluster in data.get("synthesisClusters") or []:
+            if not isinstance(raw_cluster, dict):
+                continue
+            cid = record_id(raw_cluster.get("id"))
+            fields, err = cluster_fields(raw_cluster, require_all=True)
+            if not cid or err:
+                continue
+            existing_cluster = SynthesisCluster.objects.filter(id=cid).first()
+            if existing_cluster is None:
+                summary["added"]["synthesisClusters"] += 1
+                if not dry_run:
+                    SynthesisCluster.objects.create(id=cid, **fields)
+            elif (
+                existing_cluster.title == fields["title"]
+                and existing_cluster.claim_note == fields.get("claim_note", "")
+                and existing_cluster.items == fields["items"]
+            ):
+                summary["unchanged"]["synthesisClusters"] += 1
+            else:
+                summary["conflicts"]["synthesisClusters"] += 1
+                if not dry_run:
+                    copy_fields = {**fields, "title": clean_text(f"{fields['title']} (restored copy)", 160)}
+                    SynthesisCluster.objects.create(id=uuid.uuid4(), **copy_fields)
 
     if dry_run:
         _run()

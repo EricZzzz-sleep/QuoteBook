@@ -3,7 +3,7 @@ import { openPdfDocument, renderPdfPage } from './pdf-view.js';
 import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
 const $ = selector => document.querySelector(selector);
-let bridge, store, quotes = [], books = [], sources = [], documentsCache = [], citationIndex = new Map(), bookCitationMap = new Map(), editorController;
+let bridge, store, quotes = [], books = [], sources = [], clusters = [], documentsCache = [], citationIndex = new Map(), bookCitationMap = new Map(), editorController;
 let resolveReady;
 const readyPromise = new Promise(resolve => { resolveReady = resolve; });
 
@@ -12,6 +12,7 @@ export function getBookCitationMap() { return bookCitationMap; }
 export function getDocumentsCache() { return documentsCache; }
 export function getAllNormalizedQuotes() { return quotes; }
 export function getSourcesCache() { return sources; }
+export function getClustersCache() { return clusters; }
 
 function download(name, text, type = 'text/markdown') { bridge.downloadTextFile(name, text, type); }
 function status(error) { bridge.showStatus(error.message || 'Please try again.', 'error'); }
@@ -31,6 +32,7 @@ export async function initializeWorkspace(context, loadedBooks) {
       getQuotes: () => quotes,
       getBooks: () => books,
       getSources: () => sources,
+      getClusters: () => clusters,
       reloadQuotes: loadQuotes,
       editQuote: openQuoteDialog,
       pdfView: { openPdfDocument, renderPdfPage },
@@ -42,6 +44,7 @@ export async function initializeWorkspace(context, loadedBooks) {
   }
   await renderDesk();
   renderLibrary();
+  renderSynthesisPage();
   resolveReady();
   // Imported projects also get their durable backend copies without waiting for an editor visit.
   for (const document of await transact('documents', 'readonly', s => s.getAll())) {
@@ -52,6 +55,7 @@ export async function initializeWorkspace(context, loadedBooks) {
 async function loadQuotes(loadedBooks) {
   books = loadedBooks || await bridge.getSavedBooks();
   sources = await store.listSources();
+  clusters = await store.listClusters();
   quotes = normalizeQuotes(books, await store.listManualQuotes());
   return quotes;
 }
@@ -64,6 +68,7 @@ export async function refreshWorkspace(loadedBooks) {
   await loadQuotes(loadedBooks);
   await renderDesk();
   renderLibrary();
+  renderSynthesisPage();
   editorController?.refreshSources();
 }
 
@@ -201,8 +206,420 @@ async function exportBackup() {
   old.sources = await store.listSources();
   old.documents = await transact('documents', 'readonly', s => s.getAll());
   old.manualQuotes = await store.listManualQuotes();
-  old.note = 'Contains documents, quote snapshots, captures, manual quotes, sources, and reading metadata. PDF files are not included.';
+  old.synthesisClusters = await store.listClusters();
+  old.note = 'Contains documents, quote snapshots, captures, manual quotes, sources, synthesis cards, and reading metadata. PDF files are not included.';
   download('quotebook-backup.json', JSON.stringify(old, null, 2), 'application/json');
+}
+
+// ---------- Phase 3: The Synthesis Table (Themes x Sources Matrix & Synthesis Cards) ----------
+const synthesisState = {
+  view: 'matrix',
+  selectedTags: new Set(),
+  tagLogic: 'or',
+  sort: 'quotes',
+  selectedQuoteKeys: new Set(),
+  bound: false,
+};
+
+function quoteSourceColumn(quote) {
+  if (quote.kind === 'pdf') return { id: `pdf:${quote.bookId}`, title: quote.sourceTitle || 'Untitled book', author: quote.author || '', color: quote.color || 'cover-teal' };
+  return { id: `manual:${quote.sourceTitle || 'Untitled source'}`, title: quote.sourceTitle || 'Untitled source', author: quote.author || '', color: quote.color || 'cover-teal' };
+}
+
+function buildMatrixData() {
+  const colMap = new Map();
+  const tagMap = new Map();
+  for (const q of quotes) {
+    const col = quoteSourceColumn(q);
+    if (!colMap.has(col.id)) colMap.set(col.id, col);
+    const qTags = (q.tags || []).length ? q.tags : ['untagged'];
+    for (const t of qTags) {
+      const key = t.toLowerCase();
+      if (!tagMap.has(key)) tagMap.set(key, { key, label: t, quotes: [] });
+      tagMap.get(key).quotes.push(q);
+    }
+  }
+  const columns = [...colMap.values()].sort((a, b) => a.title.localeCompare(b.title));
+  const allTags = [...tagMap.values()].filter(t => t.key !== 'untagged').sort((a, b) => b.quotes.length - a.quotes.length || a.label.localeCompare(b.label));
+
+  let rows;
+  if (synthesisState.selectedTags.size === 0) {
+    rows = [...tagMap.values()];
+  } else if (synthesisState.tagLogic === 'or') {
+    rows = [...tagMap.values()].filter(r => synthesisState.selectedTags.has(r.key));
+  } else {
+    // AND mode: show a single combined intersection row of quotes having ALL selected tags
+    const required = [...synthesisState.selectedTags];
+    const matched = quotes.filter(q => {
+      const lower = new Set((q.tags || []).map(t => t.toLowerCase()));
+      return required.every(req => lower.has(req));
+    });
+    rows = [{
+      key: required.join('+'),
+      label: required.map(r => `#${r}`).join(' + '),
+      quotes: matched,
+    }];
+  }
+
+  rows.forEach(row => {
+    row.sourceCount = new Set(row.quotes.map(q => quoteSourceColumn(q).id)).size;
+  });
+
+  if (synthesisState.sort === 'alpha') rows.sort((a, b) => a.label.localeCompare(b.label));
+  else if (synthesisState.sort === 'sources') rows.sort((a, b) => b.sourceCount - a.sourceCount || b.quotes.length - a.quotes.length);
+  else rows.sort((a, b) => b.quotes.length - a.quotes.length || a.label.localeCompare(b.label));
+
+  return { columns, allTags, rows };
+}
+
+function updateSelectionBar() {
+  const bar = $('[data-selection-bar]');
+  if (!bar) return;
+  const count = synthesisState.selectedQuoteKeys.size;
+  bar.hidden = count === 0;
+  const label = $('[data-selection-count]');
+  if (label) label.textContent = `${count} ${count === 1 ? 'passage' : 'passages'} selected (pick 2–5 to create a card)`;
+  const createBtn = $('[data-create-from-selection]');
+  if (createBtn) createBtn.disabled = count < 2 || count > 5;
+}
+
+function openSynthesisCardDialog(existing = null, preselectedKeys = []) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'writing-dialog synthesis-dialog';
+  dialog.setAttribute('aria-labelledby', 'synthesis-dialog-title');
+
+  const initialItems = existing
+    ? (existing.items || []).map(it => ({ quoteKey: it.quoteKey, relation: it.relation || 'theme', snapshot: it.snapshot }))
+    : preselectedKeys.map(k => {
+        const found = quotes.find(q => quoteKey(q) === k);
+        return found ? { quoteKey: k, relation: 'supports', snapshot: sourceSnapshot(found) } : null;
+      }).filter(Boolean);
+
+  const selectedMap = new Map(initialItems.map(it => [it.quoteKey, it]));
+
+  dialog.innerHTML = `<form class="synthesis-card-form">
+    <div class="section-header">
+      <div><p class="eyebrow">Cross-text synthesis</p><h2 id="synthesis-dialog-title">${existing ? 'Edit synthesis card' : 'New synthesis card'}</h2></div>
+      <button class="dialog-close" type="button" aria-label="Close synthesis editor" data-cancel>×</button>
+    </div>
+    <label class="field-label"><span>Claim or question title</span><input class="field-input" name="title" maxlength="160" required placeholder="e.g., Memory as institutional control"></label>
+    <label class="field-label"><span>Bridge note (your connecting analysis)</span><textarea class="field-input" name="claimNote" rows="3" placeholder="How do these passages speak to or challenge each other?"></textarea></label>
+    <label class="field-label"><span>Tags <small>(comma separated)</small></span><input class="field-input" name="tags" placeholder="memory, power"></label>
+    <div class="synthesis-picker-section">
+      <span class="eyebrow">Linked passages (choose 2–5)</span>
+      <div class="synthesis-picker-list" data-cluster-items></div>
+    </div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button class="ghost-action" type="button" data-cancel>Cancel</button>
+      <button class="primary-action" type="submit">Save synthesis card</button>
+    </div>
+  </form>`;
+  document.body.append(dialog);
+
+  const form = dialog.querySelector('form');
+  const itemsSlot = dialog.querySelector('[data-cluster-items]');
+  const errorSlot = dialog.querySelector('.form-error');
+  form.elements.title.value = existing?.title || '';
+  form.elements.claimNote.value = existing?.claimNote || '';
+  form.elements.tags.value = (existing?.tags || []).join(', ');
+
+  const allCandidates = [...quotes];
+  // Include any missing snapshots from existing cluster so editing preserves them
+  for (const it of initialItems) {
+    if (!allCandidates.some(q => quoteKey(q) === it.quoteKey)) {
+      allCandidates.unshift({ ...it.snapshot, id: it.snapshot.quoteId, kind: it.snapshot.kind || 'manual' });
+    }
+  }
+
+  const renderPicker = () => {
+    itemsSlot.innerHTML = allCandidates.map(q => {
+      const k = quoteKey(q);
+      const sel = selectedMap.get(k);
+      const rel = sel?.relation || 'supports';
+      return `<div class="synthesis-picker-row">
+        <label class="synthesis-picker-check">
+          <input type="checkbox" data-pick-key="${html(k)}" ${sel ? 'checked' : ''}>
+          <span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>
+          <span><strong>${html(citation(q))}</strong> — ${html((q.quote || '').slice(0, 110))}</span>
+        </label>
+        <select class="field-input relation-select" data-pick-rel="${html(k)}" aria-label="Relationship for ${html(q.sourceTitle || 'passage')}" ${sel ? '' : 'disabled'}>
+          <option value="supports" ${rel === 'supports' ? 'selected' : ''}>Supports</option>
+          <option value="contrasts" ${rel === 'contrasts' ? 'selected' : ''}>Contrasts</option>
+          <option value="nuances" ${rel === 'nuances' ? 'selected' : ''}>Nuances</option>
+          <option value="theme" ${rel === 'theme' ? 'selected' : ''}>Same theme</option>
+        </select>
+      </div>`;
+    }).join('');
+  };
+
+  itemsSlot.onchange = (event) => {
+    const cb = event.target.closest('[data-pick-key]');
+    if (cb) {
+      const k = cb.dataset.pickKey;
+      const relSelect = itemsSlot.querySelector(`[data-pick-rel="${CSS.escape(k)}"]`);
+      if (cb.checked) {
+        const found = allCandidates.find(q => quoteKey(q) === k);
+        selectedMap.set(k, { quoteKey: k, relation: relSelect?.value || 'supports', snapshot: sourceSnapshot(found) });
+        if (relSelect) relSelect.disabled = false;
+      } else {
+        selectedMap.delete(k);
+        if (relSelect) relSelect.disabled = true;
+      }
+      return;
+    }
+    const sel = event.target.closest('[data-pick-rel]');
+    if (sel) {
+      const entry = selectedMap.get(sel.dataset.pickRel);
+      if (entry) entry.relation = sel.value;
+    }
+  };
+
+  dialog.querySelectorAll('[data-cancel]').forEach(btn => { btn.onclick = () => dialog.close(); });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    errorSlot.hidden = true;
+    const items = [...selectedMap.values()];
+    if (items.length < 2 || items.length > 5) {
+      errorSlot.textContent = 'Select between 2 and 5 passages for a synthesis card.';
+      errorSlot.hidden = false;
+      return;
+    }
+    const payload = {
+      title: form.elements.title.value.trim(),
+      claimNote: form.elements.claimNote.value.trim(),
+      tags: [...new Set(form.elements.tags.value.split(',').map(t => t.trim().slice(0, 32)).filter(Boolean))].slice(0, 8),
+      items,
+    };
+    try {
+      await store.saveCluster(payload, existing);
+      synthesisState.selectedQuoteKeys.clear();
+      synthesisState.view = 'cards';
+      await refreshWorkspace();
+      bridge.showStatus('Synthesis card saved.');
+      dialog.close();
+    } catch (err) {
+      errorSlot.textContent = err.message || 'Could not save synthesis card.';
+      errorSlot.hidden = false;
+    }
+  };
+
+  renderPicker();
+  dialog.showModal();
+  form.elements.title.focus();
+}
+
+function renderSynthesisPage() {
+  const matrixSection = $('[data-synthesis-matrix-section]');
+  const cardsSection = $('[data-synthesis-cards-section]');
+  if (!matrixSection || !cardsSection) return;
+
+  if (!synthesisState.bound) {
+    synthesisState.bound = true;
+    document.querySelectorAll('[data-synthesis-view]').forEach(btn => {
+      btn.onclick = () => {
+        synthesisState.view = btn.dataset.synthesisView;
+        renderSynthesisPage();
+      };
+    });
+    document.querySelectorAll('[data-tag-logic]').forEach(btn => {
+      btn.onclick = () => {
+        synthesisState.tagLogic = btn.dataset.tagLogic;
+        renderSynthesisPage();
+      };
+    });
+    $('[data-matrix-sort]')?.addEventListener('change', (e) => {
+      synthesisState.sort = e.target.value;
+      renderSynthesisPage();
+    });
+    $('[data-clear-selection]')?.addEventListener('click', () => {
+      synthesisState.selectedQuoteKeys.clear();
+      renderSynthesisPage();
+    });
+    $('[data-create-from-selection]')?.addEventListener('click', () => {
+      openSynthesisCardDialog(null, [...synthesisState.selectedQuoteKeys]);
+    });
+    $('[data-new-synthesis-card]')?.addEventListener('click', () => {
+      openSynthesisCardDialog(null, [...synthesisState.selectedQuoteKeys]);
+    });
+  }
+
+  document.querySelectorAll('[data-synthesis-view]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.synthesisView === synthesisState.view));
+  });
+  document.querySelectorAll('[data-tag-logic]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.tagLogic === synthesisState.tagLogic));
+  });
+  matrixSection.hidden = synthesisState.view !== 'matrix';
+  cardsSection.hidden = synthesisState.view !== 'cards';
+
+  const { columns, allTags, rows } = buildMatrixData();
+
+  const tagsSlot = $('[data-matrix-tags]');
+  if (tagsSlot) {
+    tagsSlot.innerHTML = allTags.length
+      ? allTags.map(t => `<button class="keyword-chip ${synthesisState.selectedTags.has(t.key) ? 'active' : ''}" type="button" data-toggle-matrix-tag="${html(t.key)}" aria-pressed="${synthesisState.selectedTags.has(t.key)}">#${html(t.label)} <strong>${t.quotes.length}</strong></button>`).join('')
+      : '<span class="muted-hint">Add keywords to your quotes to populate theme rows.</span>';
+    tagsSlot.onclick = (event) => {
+      const btn = event.target.closest('[data-toggle-matrix-tag]');
+      if (!btn) return;
+      const k = btn.dataset.toggleMatrixTag;
+      if (synthesisState.selectedTags.has(k)) synthesisState.selectedTags.delete(k);
+      else synthesisState.selectedTags.add(k);
+      renderSynthesisPage();
+    };
+  }
+
+  const desktopSlot = $('[data-matrix-desktop]');
+  const mobileSlot = $('[data-matrix-mobile]');
+  if (!quotes.length) {
+    const empty = `<div class="writing-empty"><span class="writing-empty-mark" aria-hidden="true">❖</span><h2>Put your texts in conversation.</h2><p>Save quotes from two or more readings to compare themes across sources here.</p><a class="primary-action link-action" href="notes.html">Open quote library</a></div>`;
+    desktopSlot.innerHTML = empty;
+    mobileSlot.innerHTML = empty;
+  } else if (!rows.length || (rows.length === 1 && !rows[0].quotes.length)) {
+    const empty = `<div class="writing-empty"><h2>No passages match this tag combination.</h2><p>Switch from AND to OR or clear a tag filter.</p></div>`;
+    desktopSlot.innerHTML = empty;
+    mobileSlot.innerHTML = empty;
+  } else {
+    // Desktop matrix table inside horizontal scroll wrapper
+    desktopSlot.innerHTML = `<table class="synthesis-matrix">
+      <thead>
+        <tr>
+          <th scope="col" class="matrix-theme-head">Theme</th>
+          ${columns.map(col => `<th scope="col" class="matrix-col-head"><span class="matrix-color-bar ${html(col.color)}" aria-hidden="true"></span><strong>${html(col.title)}</strong>${col.author ? `<small>${html(col.author)}</small>` : ''}</th>`).join('')}
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(row => `<tr>
+          <th scope="row" class="matrix-row-head">
+            <div class="matrix-theme-title">#${html(row.label.replace(/^#/, ''))}</div>
+            <div class="matrix-theme-meta">${row.quotes.length} ${row.quotes.length === 1 ? 'quote' : 'quotes'} · ${row.sourceCount} ${row.sourceCount === 1 ? 'source' : 'sources'}</div>
+            <button class="text-button" type="button" data-send-theme="${html(row.key)}">Send to draft ↗</button>
+          </th>
+          ${columns.map(col => {
+            const cellQuotes = row.quotes.filter(q => quoteSourceColumn(q).id === col.id);
+            if (!cellQuotes.length) {
+              return `<td class="matrix-cell matrix-cell-empty"><span class="gap-label">Gap</span></td>`;
+            }
+            return `<td class="matrix-cell"><details open><summary>${cellQuotes.length} ${cellQuotes.length === 1 ? 'passage' : 'passages'}</summary><div class="matrix-cell-quotes">${cellQuotes.map(q => {
+              const k = quoteKey(q);
+              const checked = synthesisState.selectedQuoteKeys.has(k) ? 'checked' : '';
+              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html((q.quote || '').slice(0, 120))}${q.page ? ` <small>p. ${q.page}</small>` : ''}</span></label>`;
+            }).join('')}</div></details></td>`;
+          }).join('')}
+        </tr>`).join('')}
+      </tbody>
+    </table>`;
+
+    // Mobile grouped list view (<= 767px) — guaranteed zero horizontal overflow at 320px
+    mobileSlot.innerHTML = rows.map(row => `<details class="mobile-theme-group" open>
+      <summary><strong>#${html(row.label.replace(/^#/, ''))}</strong><span>${row.quotes.length} quotes · ${row.sourceCount} sources</span></summary>
+      <div class="mobile-theme-actions"><button class="text-button" type="button" data-send-theme="${html(row.key)}">Send theme to draft ↗</button></div>
+      <div class="mobile-theme-sources">
+        ${columns.map(col => {
+          const cellQuotes = row.quotes.filter(q => quoteSourceColumn(q).id === col.id);
+          if (!cellQuotes.length) return '';
+          return `<div class="mobile-source-block">
+            <div class="mobile-source-header"><span class="swatch-dot ${html(col.color)}" aria-hidden="true"></span><strong>${html(col.title)}</strong></div>
+            ${cellQuotes.map(q => {
+              const k = quoteKey(q);
+              const checked = synthesisState.selectedQuoteKeys.has(k) ? 'checked' : '';
+              return `<label class="matrix-quote-item"><input type="checkbox" data-select-matrix-quote="${html(k)}" ${checked}><span>${html((q.quote || '').slice(0, 140))}</span></label>`;
+            }).join('')}
+          </div>`;
+        }).join('')}
+      </div>
+    </details>`).join('');
+
+    const onMatrixInteraction = async (event) => {
+      const cb = event.target.closest('[data-select-matrix-quote]');
+      if (cb) {
+        const k = cb.dataset.selectMatrixQuote;
+        if (cb.checked) synthesisState.selectedQuoteKeys.add(k);
+        else synthesisState.selectedQuoteKeys.delete(k);
+        updateSelectionBar();
+        return;
+      }
+      const sendBtn = event.target.closest('[data-send-theme]');
+      if (sendBtn) {
+        const targetRow = rows.find(r => r.key === sendBtn.dataset.sendTheme);
+        if (!targetRow || !targetRow.quotes.length) return;
+        const nodes = [
+          { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: `Theme: ${targetRow.label}` }] },
+          ...targetRow.quotes.map(q => ({ type: 'sourcedQuote', attrs: sourceSnapshot(q) })),
+          { type: 'paragraph' },
+        ];
+        const doc = await store.createDocument(`Synthesis: ${targetRow.label}`, { type: 'doc', content: nodes });
+        await store.flushDocument(doc.id).catch(() => {});
+        location.href = `editor.html?id=${encodeURIComponent(doc.id)}`;
+      }
+    };
+    desktopSlot.onclick = onMatrixInteraction;
+    mobileSlot.onclick = onMatrixInteraction;
+  }
+  updateSelectionBar();
+
+  // Render Synthesis Cards view
+  const cardsSlot = $('[data-synthesis-cards]');
+  if (cardsSlot) {
+    cardsSlot.innerHTML = clusters.length ? clusters.map(c => `
+      <article class="synthesis-card" data-cluster-id="${html(c.id)}">
+        <div class="quote-card-topline">
+          <div><span class="note-type">Synthesis card</span><h2>${html(c.title)}</h2></div>
+          <div class="quote-actions">
+            <button class="ghost-action" type="button" data-cluster-to-draft="${html(c.id)}">Open in draft ↗</button>
+            <button class="ghost-action" type="button" data-edit-cluster="${html(c.id)}">Edit</button>
+            <button class="ghost-action" type="button" data-delete-cluster="${html(c.id)}">Delete</button>
+          </div>
+        </div>
+        ${c.claimNote ? `<p class="synthesis-bridge-note">${html(c.claimNote)}</p>` : ''}
+        <div class="synthesis-card-items">
+          ${(c.items || []).map(it => `<div class="synthesis-linked-quote">
+            <div class="synthesis-linked-head">
+              <span class="swatch-dot ${html(it.snapshot?.color || 'cover-teal')}" aria-hidden="true"></span>
+              <span class="relation-pill relation-${html(it.relation)}">${html(it.relation)}</span>
+              <strong>${html(citation(it.snapshot || {}))}</strong>
+              ${it.snapshot?.missing ? '<span class="missing-badge">Source deleted (snapshot kept)</span>' : ''}
+            </div>
+            <blockquote>${html(it.snapshot?.quote || '')}</blockquote>
+          </div>`).join('')}
+        </div>
+      </article>
+    `).join('') : `<div class="writing-empty"><span class="writing-empty-mark" aria-hidden="true">❖</span><h2>No synthesis cards yet.</h2><p>Link 2–5 passages across different texts with a bridge note to capture an insight.</p><button class="primary-action" type="button" data-new-synthesis-card>+ New synthesis card</button></div>`;
+
+    cardsSlot.onclick = async (event) => {
+      const editBtn = event.target.closest('[data-edit-cluster]');
+      if (editBtn) {
+        const found = clusters.find(c => String(c.id) === editBtn.dataset.editCluster);
+        if (found) openSynthesisCardDialog(found);
+        return;
+      }
+      const delBtn = event.target.closest('[data-delete-cluster]');
+      if (delBtn) {
+        const found = clusters.find(c => String(c.id) === delBtn.dataset.deleteCluster);
+        if (!found || !confirm('Delete this synthesis card? Your quotes remain in the library.')) return;
+        await store.deleteCluster(found);
+        await refreshWorkspace();
+        return;
+      }
+      const draftBtn = event.target.closest('[data-cluster-to-draft]');
+      if (draftBtn) {
+        const found = clusters.find(c => String(c.id) === draftBtn.dataset.clusterToDraft);
+        if (!found) return;
+        const nodes = [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: found.title }] }];
+        if (found.claimNote) nodes.push({ type: 'paragraph', content: [{ type: 'text', text: found.claimNote }] });
+        for (const it of found.items || []) {
+          if (it.snapshot) nodes.push({ type: 'sourcedQuote', attrs: it.snapshot });
+        }
+        nodes.push({ type: 'paragraph' });
+        const doc = await store.createDocument(found.title, { type: 'doc', content: nodes });
+        await store.flushDocument(doc.id).catch(() => {});
+        location.href = `editor.html?id=${encodeURIComponent(doc.id)}`;
+      }
+    };
+  }
 }
 
 function openRestoreDialog() {
