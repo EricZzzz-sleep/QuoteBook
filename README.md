@@ -155,6 +155,8 @@ make harness-fast
 make harness
 ```
 
+Search quality is scored separately; see [`eval/README.md`](eval/README.md).
+
 Individual commands:
 
 ```bash

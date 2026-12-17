@@ -1,0 +1,36 @@
+{"id": "exact-1", "split": "dev", "type": "exact", "query": "slow-wave sleep", "relevant": {"s2": 2}}
+{"id": "exact-2", "split": "test", "type": "exact", "query": "conceptual questions", "relevant": {"n1": 2}}
+{"id": "exact-3", "split": "dev", "type": "exact", "query": "all-nighter", "relevant": {"s5": 2}}
+{"id": "exact-4", "split": "test", "type": "exact", "query": "leaf cover", "relevant": {"t7": 2}}
+{"id": "exact-5", "split": "dev", "type": "exact", "query": "low-income households", "relevant": {"f5": 2}}
+{"id": "exact-6", "split": "test", "type": "exact", "query": "evening service", "relevant": {"f6": 2}}
+{"id": "exact-7", "split": "dev", "type": "exact", "query": "new hires", "relevant": {"w4": 2}}
+{"id": "exact-8", "split": "test", "type": "exact", "query": "reflective roofs", "relevant": {"t5": 2}}
+{"id": "words-1", "split": "dev", "type": "words", "query": "students typed notes", "relevant": {"n1": 2, "n4": 1}}
+{"id": "words-2", "split": "test", "type": "words", "query": "canopy cooler streets", "relevant": {"t1": 2}}
+{"id": "words-3", "split": "dev", "type": "words", "query": "nap recall", "relevant": {"s1": 2, "s3": 1}}
+{"id": "words-4", "split": "test", "type": "words", "query": "quiz retention", "relevant": {"r1": 2}}
+{"id": "words-5", "split": "dev", "type": "words", "query": "office resignations", "relevant": {"w6": 2}}
+{"id": "words-6", "split": "test", "type": "words", "query": "saplings dead water", "relevant": {"t6": 2}}
+{"id": "words-7", "split": "dev", "type": "words", "query": "free bus ridership", "relevant": {"f1": 2}}
+{"id": "words-8", "split": "test", "type": "words", "query": "engineers output fell", "relevant": {"w3": 2}}
+{"id": "paraphrase-1", "split": "dev", "type": "paraphrase", "query": "does writing on paper help you learn", "relevant": {"n1": 2, "n2": 2, "n3": 1, "n5": 1}}
+{"id": "paraphrase-2", "split": "test", "type": "paraphrase", "query": "is working remotely bad for productivity", "relevant": {"w1": 2, "w3": 2, "w2": 1, "w4": 1, "w6": 1}}
+{"id": "paraphrase-3", "split": "dev", "type": "paraphrase", "query": "trees reduce urban heat", "relevant": {"t1": 2, "t2": 2, "t3": 1, "t4": 1}}
+{"id": "paraphrase-4", "split": "test", "type": "paraphrase", "query": "why sleeping helps you remember", "relevant": {"s1": 2, "s2": 2, "s4": 1, "s6": 1}}
+{"id": "paraphrase-5", "split": "dev", "type": "paraphrase", "query": "testing yourself versus studying again", "relevant": {"r1": 2, "r2": 2, "r3": 1, "r5": 1}}
+{"id": "paraphrase-6", "split": "test", "type": "paraphrase", "query": "did zero-fare transit get people out of cars", "relevant": {"f3": 2, "f1": 1}}
+{"id": "paraphrase-7", "split": "dev", "type": "paraphrase", "query": "inequality in access to green space", "relevant": {"t7": 2}}
+{"id": "paraphrase-8", "split": "test", "type": "paraphrase", "query": "cost of staying up late before a test", "relevant": {"s5": 2}}
+{"id": "paraphrase-9", "split": "dev", "type": "paraphrase", "query": "distributed practice over time", "relevant": {"r6": 2}}
+{"id": "paraphrase-10", "split": "test", "type": "paraphrase", "query": "loss of contact between colleagues", "relevant": {"w5": 2}}
+{"id": "paraphrase-11", "split": "dev", "type": "paraphrase", "query": "accessibility for disabled pupils", "relevant": {"n6": 2}}
+{"id": "paraphrase-12", "split": "test", "type": "paraphrase", "query": "frequency matters more than price", "relevant": {"f4": 2}}
+{"id": "paraphrase-13", "split": "dev", "type": "paraphrase", "query": "school should start later", "relevant": {"s7": 2}}
+{"id": "paraphrase-14", "split": "test", "type": "paraphrase", "query": "overconfidence about study methods", "relevant": {"r5": 2}}
+{"id": "paraphrase-15", "split": "dev", "type": "paraphrase", "query": "damage to sidewalks", "relevant": {"t8": 2}}
+{"id": "paraphrase-16", "split": "test", "type": "paraphrase", "query": "economic harm to local restaurants", "relevant": {"w8": 2}}
+{"id": "none-1", "split": "dev", "type": "none", "query": "quantum error correction", "relevant": {}}
+{"id": "none-2", "split": "test", "type": "none", "query": "medieval trade routes", "relevant": {}}
+{"id": "none-3", "split": "dev", "type": "none", "query": "vaccine storage temperature", "relevant": {}}
+{"id": "none-4", "split": "test", "type": "none", "query": "chess opening theory", "relevant": {}}
