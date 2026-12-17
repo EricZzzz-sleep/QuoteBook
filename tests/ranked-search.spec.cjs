@@ -26,3 +26,13 @@ test('quote library finds quotes when query words appear out of order or inflect
   await expect(page.locator('.library-quote')).toHaveCount(1);
   await expect(page.locator('.library-quote blockquote')).toHaveText(firstQuote);
 });
+
+test('missing quote fields never match the word "undefined"', async ({ page }) => {
+  await gotoReady(page, '/notes.html');
+  const hits = await page.evaluate(async () => {
+    const { rankQuotes } = await import('/writing-store.js');
+    const quotes = [{ id: 'bare', kind: 'manual', quote: 'Plain line.' }, { id: 'real', kind: 'manual', quote: 'An undefined term.' }];
+    return rankQuotes(quotes, 'undefined', '', '').map(q => q.id);
+  });
+  expect(hits).toEqual(['real']);
+});

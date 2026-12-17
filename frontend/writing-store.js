@@ -773,7 +773,7 @@ function quoteSearchIndexEntry(quote) {
 export function quoteMatches(quote, query, source, tag) {
   const sourceId = quote.kind === 'pdf' ? `pdf:${quote.bookId}` : `manual:${quote.sourceTitle || ''}`;
   return (!source || sourceId === source) && (!tag || (quote.tags || []).includes(tag)) &&
-    `${quote.quote} ${quote.note || ''} ${quote.sourceTitle} ${quote.author} ${quote.page || ''} ${(quote.tags || []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
+    `${quote.quote || ''} ${quote.note || ''} ${quote.sourceTitle || ''} ${quote.author || ''} ${quote.page || ''} ${(quote.tags || []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
 }
 
 export function rankQuotes(quotes, query = '', source = '', tag = '') {
