@@ -95,7 +95,7 @@ def check_tracked_files() -> tuple[bool, str]:
 
 def check_js_syntax() -> tuple[bool, str]:
     targets: list[Path] = []
-    for folder in ("frontend", "desktop", "scripts"):
+    for folder in ("frontend", "desktop", "scripts", "eval"):
         base = ROOT / folder
         if not base.exists():
             continue
@@ -269,6 +269,14 @@ def check_django_tests(python_bin: str) -> tuple[bool, str]:
     return True, summary
 
 
+def check_eval_search_quality() -> tuple[bool, str]:
+    for cmd in (["node", "--test", "eval/metrics.test.mjs"], ["node", "eval/run.mjs", "--check"]):
+        res = run_cmd(cmd)
+        if res.returncode != 0:
+            return False, (res.stdout + "\n" + res.stderr).strip()[-2000:]
+    return True, res.stdout.strip()
+
+
 # ---------- Layer 3: Playwright E2E ----------
 
 def check_playwright(python_bin: str, phase: int) -> tuple[bool, str]:
@@ -367,6 +375,7 @@ def main() -> int:
         ("L1", "vendor-reproducible-and-budget", 1, check_vendor_reproducible_and_budget),
         # Layer 2
         ("L2", "django-backend-tests", 0, lambda: check_django_tests(python_bin)),
+        ("L2", "eval-search-quality", 4, check_eval_search_quality),
     ]
 
     if run_all:

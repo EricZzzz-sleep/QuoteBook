@@ -15,6 +15,9 @@
     "build:vendor": "node scripts/build_vendor.js",
     "build:editor": "node scripts/build_editor.js",
     "check:frontend": "node --check frontend/lib/util.js && node --check frontend/pdf-view.js && node --check frontend/app.js && node --check frontend/workspace.js && node --check frontend/writing-store.js && node --check frontend/editor-source.js",
+    "eval": "node eval/run.mjs",
+    "eval:check": "node --test eval/metrics.test.mjs && node eval/run.mjs --check",
+    "eval:label": "node eval/label.mjs",
     "test:browser": "npm run build:editor && playwright test"
   },
   "build": {

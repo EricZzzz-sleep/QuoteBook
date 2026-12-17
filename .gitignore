@@ -19,3 +19,4 @@ backend/uploads/pdfs/*
 playwright-report/
 test-results/
 .harness-report.json
+.eval-report.json

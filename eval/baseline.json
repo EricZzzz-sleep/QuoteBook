@@ -1,0 +1,9 @@
+{
+  "system": "current",
+  "searchHash": "2f29f6b9c561",
+  "scores": {
+    "recall5": 0.25,
+    "mrr10": 0.25,
+    "ndcg10": 0.25
+  }
+}
