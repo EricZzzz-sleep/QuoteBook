@@ -136,3 +136,10 @@ class SynthesisClusterApiTests(TestCase):
         )
         self.assertEqual(too_long.status_code, 400)
         self.assertIn("50,000", too_long.json()["error"])
+
+    def test_new_source_gets_a_colour_no_book_or_source_uses_yet(self):
+        from .models import Book, Source
+        Book.objects.create(title="Walden", author="Thoreau", color="cover-teal", total_pages=1)
+        Book.objects.create(title="Principles", author="James", color="cover-gold", total_pages=1)
+        self.make_manual_quote("To believe your own thought.", "Self-Reliance", "Emerson")
+        self.assertEqual(Source.objects.get(title="Self-Reliance").color, "cover-coral")

@@ -725,3 +725,12 @@ export function sourceOptions(records) {
   return [...new Map(records.map(q => [q.kind === 'pdf' ? `pdf:${q.bookId}` : `manual:${q.sourceTitle || ''}`, q.sourceTitle || 'Untitled source'])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]));
 }
+
+/** Shorten a passage for a list or card, cutting at a word boundary and marking the cut. */
+export function excerpt(text, max = 140) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:—–-]+$/, '')}…`;
+}

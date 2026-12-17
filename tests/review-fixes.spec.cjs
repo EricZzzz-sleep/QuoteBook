@@ -118,3 +118,24 @@ test('browser-only mode hides ZIP restore and explains why', async ({ page }) =>
   await page.locator('input[name=backupFile]').setInputFiles({ name: 'b.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
   await expect(page.locator('dialog .form-error')).toContainText('local server');
 });
+
+test('pressing Enter between keywords in the reader keeps them as separate tags', async ({ page, request }) => {
+  const upload = await request.post('/api/books/', { multipart: { title: 'Keyword Book', author: 'A. Author', totalPages: '2', pdf: { name: 'keywords.pdf', mimeType: 'application/pdf', buffer: pdfBuffer() } } });
+  const bookId = (await upload.json()).book.id;
+  await gotoReady(page, `/reader.html?id=${bookId}`);
+  const form = page.locator('[data-note-form]');
+  await form.locator('[name="quote"]').fill('A passage worth keeping.');
+  const tags = form.locator('[name="tags"]');
+  await tags.click();
+  await page.keyboard.type('attention');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('simplicity');
+  await page.keyboard.press(',');
+  await page.keyboard.type('focus');
+  await expect.poll(() => page.locator('[data-keyword-chips] [data-remove-keyword]').evaluateAll(els => els.map(e => e.dataset.removeKeyword)))
+    .toEqual(['attention', 'simplicity', 'focus']);
+  await form.locator('button[type="submit"]').click();
+  await expect(page.locator('[data-capture-next]')).toBeVisible();
+  const book = (await (await request.get(`/api/books/${bookId}/`)).json()).book;
+  expect(book.notes[0].tags).toEqual(['attention', 'simplicity', 'focus']);
+});

@@ -518,11 +518,16 @@ h1 {
 }
 
 .cover-teal {
-  background: var(--teal);
+  background: var(--source-teal, var(--teal));
 }
 
-.cover-rose {
+.cover-rose,
+.cover-coral {
   background: var(--coral);
+}
+
+.cover-slate {
+  background: var(--slate);
 }
 
 .cover-gold {
@@ -1975,6 +1980,9 @@ button:disabled {
   --accent: #9b482f;
   --accent-soft: #f0e4db;
   --teal: var(--accent);
+  /* Per-source colours stay distinct from the rust accent (and from coral),
+     so each text keeps one recognisable colour across covers, matrix, pills and highlights. */
+  --source-teal: #4d7a70;
   --green: #69755a;
   --coral: #a34d35;
   --gold: #8b703e;
@@ -2597,12 +2605,14 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
 
 .swatch-dot {
   display: inline-block;
+  flex: 0 0 auto;
   width: 14px;
   height: 14px;
+  aspect-ratio: 1;
   border-radius: 50%;
 }
 
-.swatch-dot.cover-teal { background: var(--teal); }
+.swatch-dot.cover-teal { background: var(--source-teal, var(--teal)); }
 .swatch-dot.cover-gold { background: var(--gold); }
 .swatch-dot.cover-coral { background: var(--coral); }
 .swatch-dot.cover-plum { background: var(--plum); }
@@ -2666,7 +2676,7 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   border-radius: 50%;
 }
 
-.inline-dot.cover-teal { background: var(--teal); }
+.inline-dot.cover-teal { background: var(--source-teal, var(--teal)); }
 .inline-dot.cover-gold { background: var(--gold); }
 .inline-dot.cover-coral { background: var(--coral); }
 .inline-dot.cover-plum { background: var(--plum); }
@@ -2804,6 +2814,23 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   font-size: 0.85rem;
 }
 
+.source-pane.is-peeking > .source-help,
+.source-pane.is-peeking > .source-tabs,
+.source-pane.is-peeking > .field-label,
+.source-pane.is-peeking > .source-filters,
+.source-pane.is-peeking > .source-list-heading,
+.source-pane.is-peeking > .source-coverage,
+.source-pane.is-peeking > .source-results { display: none; }
+.source-pane.is-peeking .source-peek {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+.source-pane.is-peeking .source-peek-stage { max-height: none; }
+
 .source-peek-stage {
   overflow: auto;
   max-height: 420px;
@@ -2835,7 +2862,7 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   background: rgba(45, 111, 104, 0.28);
 }
 
-.pdf-anchor-highlight.cover-teal { background: rgba(45, 111, 104, 0.28); }
+.pdf-anchor-highlight.cover-teal { background: rgba(77, 122, 112, 0.28); }
 .pdf-anchor-highlight.cover-gold { background: rgba(182, 138, 62, 0.30); }
 .pdf-anchor-highlight.cover-coral { background: rgba(169, 96, 78, 0.28); }
 .pdf-anchor-highlight.cover-plum { background: rgba(102, 90, 114, 0.28); }
@@ -3029,7 +3056,7 @@ body[data-page="reader"] .page { width: min(100%, 1600px); padding: 18px 26px 24
   margin-bottom: 8px;
 }
 
-.matrix-color-bar.cover-teal { background: var(--teal); }
+.matrix-color-bar.cover-teal { background: var(--source-teal, var(--teal)); }
 .matrix-color-bar.cover-gold { background: var(--gold); }
 .matrix-color-bar.cover-coral { background: var(--coral); }
 .matrix-color-bar.cover-plum { background: var(--plum); }
