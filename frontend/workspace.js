@@ -804,7 +804,13 @@ function openCommandPalette() {
   const input = dialog.querySelector('[data-palette-input]');
   const resultsSlot = dialog.querySelector('[data-palette-results]');
 
+  const MAX_ROWS = 18;
+  const rowsHtml = list => list.map(it => `<a class="palette-row" role="listitem" href="${it.href}"><span class="note-type">${html(it.kind)}</span><div><strong>${html(it.title)}</strong><small>${html(it.meta)}</small></div></a>`).join('');
+  const emptyHtml = '<p class="empty-state">No matching documents, quotes, or books.</p>';
+  let renderSeq = 0;
+
   const render = async () => {
+    const seq = ++renderSeq;
     const q = (input.value || '').trim().toLowerCase();
     const items = [];
 
@@ -833,23 +839,29 @@ function openCommandPalette() {
         items.push({ kind: 'Quote', title: excerpt(quote.quote, 90), meta: citation(quote), href });
       }
     }
-    if (q.length >= 2) {
-      const pageHits = await searchPageText(q);
-      for (const hit of pageHits.slice(0, 8)) {
-        const b = books.find(bk => String(bk.id) === String(hit.bookId));
-        items.push({
-          kind: 'PDF text',
-          title: hit.snippet,
-          meta: `${b?.title || 'Book'} · p. ${hit.page}`,
-          href: `reader.html?id=${encodeURIComponent(hit.bookId)}&page=${encodeURIComponent(hit.page)}`,
-        });
-      }
-    }
+    // Show local matches right away: rows for the previous query must not stay
+    // visible (or be what Enter opens) while the page-text search is in flight.
+    const visible = items.slice(0, MAX_ROWS);
+    const searchPages = q.length >= 2 && visible.length < MAX_ROWS;
+    resultsSlot.innerHTML = rowsHtml(visible)
+      || (searchPages ? '<p class="empty-state">Searching PDF text…</p>' : emptyHtml);
+    if (!searchPages) return;
 
-    const visible = items.slice(0, 18);
-    resultsSlot.innerHTML = visible.length
-      ? visible.map(it => `<a class="palette-row" role="listitem" href="${it.href}"><span class="note-type">${html(it.kind)}</span><div><strong>${html(it.title)}</strong><small>${html(it.meta)}</small></div></a>`).join('')
-      : '<p class="empty-state">No matching documents, quotes, or books.</p>';
+    const pageHits = await searchPageText(q);
+    if (seq !== renderSeq) return; // A newer query has taken over.
+
+    const hitItems = pageHits.slice(0, Math.min(8, MAX_ROWS - visible.length)).map(hit => {
+      const b = books.find(bk => String(bk.id) === String(hit.bookId));
+      return {
+        kind: 'PDF text',
+        title: hit.snippet,
+        meta: `${b?.title || 'Book'} · p. ${hit.page}`,
+        href: `reader.html?id=${encodeURIComponent(hit.bookId)}&page=${encodeURIComponent(hit.page)}`,
+      };
+    });
+    // Append instead of re-rendering so a focused row keeps keyboard focus.
+    if (visible.length) resultsSlot.insertAdjacentHTML('beforeend', rowsHtml(hitItems));
+    else resultsSlot.innerHTML = rowsHtml(hitItems) || emptyHtml;
   };
 
   input.oninput = render;
