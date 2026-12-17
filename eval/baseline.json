@@ -2,8 +2,8 @@
   "system": "current",
   "searchHash": "2f29f6b9c561",
   "scores": {
-    "recall5": 0.25,
-    "mrr10": 0.25,
-    "ndcg10": 0.25
+    "recall5": 0.46875,
+    "mrr10": 0.5,
+    "ndcg10": 0.48913966607053494
   }
 }

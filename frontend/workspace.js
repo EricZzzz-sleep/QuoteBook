@@ -1,4 +1,4 @@
-import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, quoteMatches, sourceOptions, buildCitationIndex, buildBookCitationMap, searchPageText, excerpt } from './writing-store.js';
+import { WritingStore, normalizeQuotes, quoteKey, citation, sourceSnapshot, documentText, documentMarkdown, transact, rankQuotes, sourceOptions, buildCitationIndex, buildBookCitationMap, searchPageText, excerpt } from './writing-store.js';
 import { openPdfDocument, renderPdfPage } from './pdf-view.js';
 import { escapeHtml as html, safeFileName as fileName } from './lib/util.js';
 
@@ -112,7 +112,7 @@ function renderLibrary() {
   if (source.selectedIndex < 0) source.value = '';
   if (tag.selectedIndex < 0) tag.value = '';
   const render = () => {
-    const visible = quotes.filter(q => quoteMatches(q, search.value, source.value, tag.value));
+    const visible = rankQuotes(quotes, search.value, source.value, tag.value);
     $('[data-library-count]').textContent = `${visible.length} ${visible.length === 1 ? 'quote' : 'quotes'}`;
     list.innerHTML = visible.length ? visible.map(q => {
       const refs = citationIndex.get(quoteKey(q)) || [];
@@ -830,7 +830,7 @@ function openCommandPalette() {
       }
     }
     // Filter the whole library first, then cap, so older quotes stay findable.
-    const matchingQuotes = (quotes || []).filter(quote => !q || `${quote.quote} ${quote.note || ''} ${quote.sourceTitle || ''} ${quote.author || ''}`.toLowerCase().includes(q));
+    const matchingQuotes = rankQuotes(quotes || [], input.value, '', '');
     for (const quote of matchingQuotes.slice(0, 60)) {
       {
         const href = quote.kind === 'pdf'
