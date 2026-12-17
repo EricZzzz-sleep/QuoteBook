@@ -35,6 +35,37 @@ test('command palette finds older quotes and keeps focus inside', async ({ page,
   }
 });
 
+test('command palette never shows or opens rows from the previous query while page text is still searching', async ({ page, request }) => {
+  await request.post('/api/manual-quotes/', { data: { quote: 'Filler passage', sourceTitle: 'Filler' } });
+  const doc = (await (await request.post('/api/documents/', { data: { title: 'Zzunique draft', content: { type: 'doc', content: [{ type: 'paragraph' }] } } })).json()).document;
+  await gotoReady(page, '/');
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('.palette-row').filter({ hasText: 'Filler passage' })).toHaveCount(1);
+
+  // Hold a write lock on the pageText store so every page-text search stays pending.
+  await page.evaluate(async () => {
+    const { openNotebookDatabase } = await import('/writing-store.js');
+    const store = (await openNotebookDatabase()).transaction('pageText', 'readwrite').objectStore('pageText');
+    const hold = () => { if (!window.__releasePageText) store.get('none').onsuccess = hold; };
+    hold();
+  });
+  await page.locator('[data-palette-input]').fill('nothing matches this');
+  await expect(page.locator('.palette-row')).toHaveCount(0);
+  await expect(page.locator('[data-palette-results]')).toContainText('Searching PDF text');
+  await page.locator('[data-palette-input]').fill('zzunique');
+  await expect(page.locator('.palette-row')).toHaveCount(1);
+  await expect(page.locator('.palette-row')).toContainText('Zzunique draft');
+
+  // The superseded search finishing must not replace the newer results.
+  await page.evaluate(async () => {
+    window.__releasePageText = true;
+    await (await import('/writing-store.js')).searchPageText('flush');
+  });
+  await expect(page.locator('.palette-row')).toContainText('Zzunique draft');
+  await page.locator('[data-palette-input]').press('Enter');
+  await page.waitForURL(`**/editor.html?id=${doc.id}`);
+});
+
 test('the empty-state "New synthesis card" button opens the card dialog', async ({ page }) => {
   await gotoReady(page, '/synthesis.html');
   await page.locator('[data-synthesis-view=cards]').click();
