@@ -6,7 +6,7 @@ import {
   citation,
   sourceSnapshot,
   quoteKey,
-  quoteMatches,
+  rankQuotes,
   sourceOptions,
   formatInlinePillLabel,
   formatDocumentWithBibliography,
@@ -277,7 +277,7 @@ export async function mountEditor(context) {
     const selectedKeys = new Set();
 
     const renderList = () => {
-      const matches = getQuotes().filter(q => quoteMatches(q, searchInput.value, '', ''));
+      const matches = rankQuotes(getQuotes(), searchInput.value, '', '');
       listSlot.innerHTML = matches.length ? matches.map(q => {
         const key = quoteKey(q);
         const checked = selectedKeys.has(key) ? 'checked' : '';
@@ -623,7 +623,8 @@ export async function mountEditor(context) {
       return;
     }
 
-    const records = getQuotes().filter(q => (sourceTab !== 'used' || used.has(quoteKey(q))) && quoteMatches(q, sourceQuery.value, sourceFilter.value, tagFilter.value));
+    const pool = sourceTab === 'used' ? getQuotes().filter(q => used.has(quoteKey(q))) : getQuotes();
+    const records = rankQuotes(pool, sourceQuery.value, sourceFilter.value, tagFilter.value);
     const list = $('[data-source-results]');
     list.innerHTML = records.length ? records.map(q => `<article class="source-result"><span class="source-citation"><span class="swatch-dot ${html(q.color || 'cover-teal')}" aria-hidden="true"></span>${html(citation(q))}</span><blockquote>${html(q.quote)}</blockquote>${q.note ? `<p>${html(q.note)}</p>` : ''}<div class="source-result-actions"><button class="ghost-action" data-insert-quote="${html(quoteKey(q))}">Insert quote <span aria-hidden="true">↙</span></button><button class="text-button" data-insert-inline="${html(quoteKey(q))}">Cite inline</button><button class="text-button" data-source-edit="${html(quoteKey(q))}">Edit</button>${used.has(quoteKey(q)) ? '<span class="source-used">Used here</span>' : ''}</div></article>`).join('') : `<div class="source-empty"><span aria-hidden="true">“</span><h3>${sourceTab === 'used' ? 'Your sources will gather here.' : 'Find the words you need.'}</h3><p>${sourceTab === 'used' ? 'Insert a quote or inline citation to keep its source alongside your writing.' : 'Search another source or paste a passage into your quote library.'}</p></div>`;
     $('[data-source-count]').textContent = `${records.length} ${records.length === 1 ? 'passage' : 'passages'}`;

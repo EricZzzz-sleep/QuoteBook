@@ -5,7 +5,7 @@ import { tokens } from './text.mjs';
 const current = {
   name: 'current',
   shipped: true, // What the quote library and editor sidebar use today; CI gates on it.
-  create: ({ passages, app }) => query => passages.filter(p => app.quoteMatches(p, query, '', '')).map(p => p.id),
+  create: ({ passages, app }) => query => app.rankQuotes(passages, query, '', '').map(p => p.id),
 };
 
 const bm25 = {

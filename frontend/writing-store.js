@@ -715,10 +715,133 @@ function projectContent(project, quotes, quoteMap = new Map(quotes.map(q => [quo
   return { type: 'doc', content };
 }
 
+const SEARCH_STOP_WORDS = new Set('a an and are as at be before but by did do does for from had has have in is it its more of on or out than that the their them they this to was were which who why will with you your'.split(' '));
+const SEARCH_TOKEN_CACHE = new WeakMap();
+
+function stemSearchWord(word) {
+  const stemmed = word.length > 4 ? word.replace(/(?:ing|ed|es|ly|s)$/, '') : word.replace(/s$/, '');
+  return stemmed.length > 3 ? stemmed.replace(/([b-df-hj-np-tv-z])\1$/, '$1') : stemmed;
+}
+
+function tokenizeSearchText(text) {
+  const matches = String(text || '').toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  if (!matches) return [];
+  const hasHan = /\p{Script=Han}/u.test(text);
+  const out = [];
+  if (!hasHan) {
+    for (const word of matches) {
+      if (!SEARCH_STOP_WORDS.has(word)) out.push(stemSearchWord(word));
+    }
+    return out;
+  }
+  for (const token of matches) {
+    if (!/\p{Script=Han}/u.test(token)) {
+      if (!SEARCH_STOP_WORDS.has(token)) out.push(stemSearchWord(token));
+      continue;
+    }
+    for (const part of token.split(/(\p{Script=Han}+)/u)) {
+      if (!part) continue;
+      if (/\p{Script=Han}/u.test(part)) {
+        const chars = Array.from(part);
+        if (chars.length === 1) out.push(chars[0]);
+        else for (let i = 0; i < chars.length - 1; i++) out.push(chars[i] + chars[i + 1]);
+      } else if (!SEARCH_STOP_WORDS.has(part)) {
+        out.push(stemSearchWord(part));
+      }
+    }
+  }
+  return out;
+}
+
+function passesQuoteFilters(quote, source, tag) {
+  const sourceId = quote.kind === 'pdf' ? `pdf:${quote.bookId}` : `manual:${quote.sourceTitle || ''}`;
+  return (!source || sourceId === source) && (!tag || (quote.tags || []).includes(tag));
+}
+
+function quoteSearchIndexEntry(quote) {
+  const text = `${quote.quote || ''} ${quote.note || ''} ${quote.sourceTitle || ''} ${quote.author || ''} ${Array.isArray(quote.tags) ? quote.tags.join(' ') : ''}`;
+  const cached = SEARCH_TOKEN_CACHE.get(quote);
+  if (cached && cached.text === text) return cached;
+  const terms = tokenizeSearchText(text);
+  const tf = new Map();
+  for (const term of terms) tf.set(term, (tf.get(term) || 0) + 1);
+  const entry = { text, len: terms.length, tf };
+  SEARCH_TOKEN_CACHE.set(quote, entry);
+  return entry;
+}
+
 export function quoteMatches(quote, query, source, tag) {
   const sourceId = quote.kind === 'pdf' ? `pdf:${quote.bookId}` : `manual:${quote.sourceTitle || ''}`;
   return (!source || sourceId === source) && (!tag || (quote.tags || []).includes(tag)) &&
-    `${quote.quote} ${quote.note || ''} ${quote.sourceTitle} ${quote.author} ${quote.page || ''} ${(quote.tags || []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
+    `${quote.quote || ''} ${quote.note || ''} ${quote.sourceTitle || ''} ${quote.author || ''} ${quote.page || ''} ${(quote.tags || []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
+}
+
+export function rankQuotes(quotes, query = '', source = '', tag = '') {
+  if (!Array.isArray(quotes) || !quotes.length) return [];
+  const rawQuery = String(query ?? '');
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return quotes.filter(item => passesQuoteFilters(item, source, tag));
+
+  const exactHits = [];
+  const remaining = [];
+  for (const item of quotes) {
+    if (!passesQuoteFilters(item, source, tag)) continue;
+    if (quoteMatches(item, rawQuery, source, tag)) exactHits.push(item);
+    else remaining.push(item);
+  }
+
+  const queryTerms = [...new Set(tokenizeSearchText(trimmed))];
+  if (!queryTerms.length || !remaining.length) return exactHits;
+
+  const totalDocs = exactHits.length + remaining.length;
+  const df = new Int32Array(queryTerms.length);
+  let totalLen = 0;
+
+  for (const item of exactHits) {
+    const doc = quoteSearchIndexEntry(item);
+    totalLen += doc.len;
+    for (let j = 0; j < queryTerms.length; j++) {
+      if (doc.tf.has(queryTerms[j])) df[j]++;
+    }
+  }
+
+  const candidates = [];
+  for (let i = 0; i < remaining.length; i++) {
+    const item = remaining[i];
+    const doc = quoteSearchIndexEntry(item);
+    totalLen += doc.len;
+    let matched = 0;
+    for (let j = 0; j < queryTerms.length; j++) {
+      if (doc.tf.has(queryTerms[j])) {
+        df[j]++;
+        matched++;
+      }
+    }
+    if (matched * 2 > queryTerms.length) candidates.push({ item, doc, index: i, score: 0 });
+  }
+
+  if (!candidates.length) return exactHits;
+
+  const avgLen = totalLen / totalDocs || 1;
+  const k1 = 1.2;
+  const b = 0.75;
+  const idf = new Float64Array(queryTerms.length);
+  for (let j = 0; j < queryTerms.length; j++) {
+    idf[j] = Math.log(1 + (totalDocs - df[j] + 0.5) / (df[j] + 0.5));
+  }
+
+  for (const candidate of candidates) {
+    let score = 0;
+    const norm = k1 * (1 - b + b * candidate.doc.len / avgLen);
+    for (let j = 0; j < queryTerms.length; j++) {
+      const tf = candidate.doc.tf.get(queryTerms[j]);
+      if (tf) score += idf[j] * (tf * (k1 + 1)) / (tf + norm);
+    }
+    candidate.score = score;
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.index - b.index);
+  return [...exactHits, ...candidates.map(c => c.item)];
 }
 
 export function sourceOptions(records) {
