@@ -1,188 +1,95 @@
 # QuoteBook
 
-QuoteBook is a personal writing notebook for bringing quotes and notes from different texts into the same draft. Open your writing desk, start a document, and keep a searchable quote library alongside your own words.
+**A local-first notebook for turning what you read into what you write.**
 
-Save passages from uploaded PDFs or paste a quote from anywhere with its source information. Add your own annotations and keywords, then insert a passage into your writing with its citation attached. You can follow PDF citations back to the original page and return to the same draft.
+Collect passages from PDFs and other sources, compare what different authors say on the same theme, and write with citations that always lead back to the exact page.
 
-## Features
+[Download for Mac (Apple Silicon)](https://github.com/EricZzzz-sleep/QuoteBook/releases/latest/download/QuoteBook-mac.dmg) · [Download for Windows](https://github.com/EricZzzz-sleep/QuoteBook/releases/latest/download/QuoteBook-windows.exe) · [Run from source](#run-from-source)
 
-- **Cross-text Writing Studio**: Draft rich-text notes with headings, bold, italic, links, lists, blockquotes, undo/redo, and autosave with local recovery and `409` conflict protection.
-- **Sourced Quote Blocks & Inline Multi-Source Citations**: Insert immutable quote snapshots (`sourcedQuote`) with explicit **Update from source**, or type `@` / click **@ Cite** to drop compact, color-coded inline multi-source pills like `[Ishiguro, p. 2; Arendt, p. 118]`.
-- **Live Source Peek**: Click any citation pill or quote block to inspect the exact highlighted PDF page inside the editor's right rail without losing your writing cursor or scroll position.
-- **The Synthesis Table (`synthesis.html`)**: Compare themes across books and manual sources in a **Themes × Sources Matrix** (with multi-tag AND/OR filtering, dashed gap indicators, and mobile grouped list view), send entire theme rows into drafts, and build reusable **Synthesis Cards** linking 2–5 passages with explicit relationship labels (*Supports*, *Contrasts*, *Nuances*, *Same theme*) and your bridge analysis.
-- **Bidirectional Backlinks & Multi-Style Bibliographies**: See `Cited in` backlinks on quotes and shelf books; export drafts with deduplicated References in Markdown, APA 7, MLA 9, Chicago, or BibTeX.
-- **Deep PDF Reading Room**: Persistent zoom-invariant highlight anchors, in-book full-text search, side-by-side **Compare** split view, local offline Tesseract OCR (`eng`), and per-book quote PDF export.
-- **Global Quick Jump (`Cmd/Ctrl+K`)**: Instant keyboard search across documents, quotes, synthesis cards, books, and cached PDF page text.
-- **100% Local-First & Offline-Complete**: PDF.js, jsPDF, Tesseract.js (+ English traineddata), Tiptap 3, and Literata/DM Sans WOFF2 fonts are all bundled locally—zero runtime CDN dependencies.
-- **Backup v3 & Safe Restore**: Export JSON (v3) or full ZIP backups (including PDFs) and restore with dry-run previews, conflict-preserving copies, and PDF re-attachment for metadata-only restores.
-- **Local Security & Desktop Origin Stability**: Same-origin API middleware blocks cross-site/cross-origin mutations; Electron persists a dedicated local port (`47821`), enforces a single-instance lock, and serves Django via Waitress (`DEBUG=False`).
+![Writing a draft in QuoteBook: an inline citation, a sourced quote block, and the source sidebar](docs/images/editor.png)
 
-Existing assignment projects become documents once, preserving their collected quote order. The original project data remains in browser storage. Reading goals and review-status controls are no longer shown; historical reading data and bookmarks remain intact.
+<sub>Demo library: public-domain passages from Thoreau, William James and Emerson.</sub>
 
-## Download QuoteBook
+## What it does
 
-Download the installer for your laptop:
+- **Read and capture.** Open PDFs, highlight passages, run offline OCR on scanned pages, and add your own notes and keywords. Paste quotes from anywhere else.
+- **Compare across texts.** The synthesis table lays out themes against sources and marks the gaps. Link passages in a synthesis card and say whether they support, contrast or nuance each other.
+- **Write with sources attached.** Insert a quote as a block or as an inline citation like `[James, p. 3]`. Peek at the original page without leaving the draft, and export with a bibliography in APA, MLA, Chicago or BibTeX.
+- **Find things fast.** Ranked search across quotes, notes and tags, in any word order and in Chinese, plus `Ctrl/Cmd+K` to jump to any document, quote, book or PDF page.
+- **Keep everything on your machine.** No account and no cloud. Every library and font is bundled, so the app works fully offline. Backups are plain JSON or a ZIP with your PDFs.
 
-- [Download for Mac Apple Silicon](https://github.com/EricZzzz-sleep/QuoteBook/releases/latest/download/QuoteBook-mac.dmg) for M1, M2, M3, M4, or newer Macs.
-- [Download for Windows](https://github.com/EricZzzz-sleep/QuoteBook/releases/latest/download/QuoteBook-windows.exe)
+| Synthesis table | Ranked search |
+| --- | --- |
+| ![Themes against sources, with gaps marked](docs/images/synthesis.png) | ![Quote library finding a passage from out-of-order words](docs/images/library.png) |
 
-These links download the latest installer from GitHub Releases. The current Mac download is for Apple Silicon. The release workflow also builds `QuoteBook-mac-arm64.dmg` and `QuoteBook-mac-x64.dmg`; use the x64 file from the latest release for older Intel MacBooks once that workflow has published.
+## Engineering highlights
 
-On macOS, signed and notarized builds should open normally. If QuoteBook is blocked because Apple cannot verify it is free of malware, the downloaded build is an unsigned fallback. Open `System Settings`, go to `Privacy & Security`, scroll to the security message for QuoteBook, and click `Open Anyway`. You can also try opening the Applications folder, Control-clicking `QuoteBook`, choosing `Open`, then choosing `Open` again. This warning is expected for fallback builds until the Mac app is signed and notarized with an Apple Developer account.
+- **Desktop app from a web stack.** Electron wraps a Django backend served by Waitress and bundled with PyInstaller. GitHub Actions builds and publishes macOS and Windows installers on every push to `main`.
+- **Edits are never silently lost.** Documents save a local recovery copy first, then sync with revision checks. A conflicting save keeps both versions instead of overwriting one.
+- **Search quality is measured, not guessed.** An evaluation harness in [`eval/`](eval/README.md) scores the app's real search against labelled queries (Recall@5, MRR, nDCG, false hits), with bootstrap confidence intervals. CI fails if a change makes search worse.
+- **Tested in four layers.** `scripts/harness.py` runs static checks, 66 Django tests, 39 Playwright end-to-end tests (each run on a normal and a fully offline network, with axe-core accessibility checks), and Electron security-policy tests.
 
-If a download link returns `404`, wait for the `Build desktop installers` GitHub Actions workflow to finish after the latest push to `main`. That workflow creates the GitHub Release and uploads the installer files.
+| Search ([eval set](eval/README.md), Recall@5) | Before ranked search | Now |
+| --- | --- | --- |
+| Exact phrase | 100% | 100% |
+| Same words, any order or ending | 0% | 87.5% |
+| Unanswerable queries that still return results | 0% | 0% |
+| Same idea, different words | 0% | 0%, next on the roadmap |
 
-If the workflow fails, open GitHub Releases, create a release with the tag `latest`, and upload the local files `dist/QuoteBook-mac.dmg`, `dist/QuoteBook-mac-arm64.dmg`, and `dist/QuoteBook-mac-x64.dmg` as temporary Mac downloads while the workflow is fixed.
+The evaluation set is small and AI-drafted (see its limits in [`eval/README.md`](eval/README.md)); treat these numbers as a development guide.
 
-To remove the macOS security warning for everyone, add these GitHub Actions secrets and rerun the `Build desktop installers` workflow:
+## How it fits together
 
-- `MAC_CERTIFICATE`: Developer ID Application certificate exported as a `.p12` and base64 encoded.
-- `MAC_CERTIFICATE_PASSWORD`: Password for the exported certificate.
-- `APPLE_ID`: Apple Developer account email.
-- `APPLE_APP_SPECIFIC_PASSWORD`: App-specific password for that Apple ID.
-- `APPLE_TEAM_ID`: Apple Developer Team ID.
-
-After installing, open QuoteBook from your Applications folder, Dock, Start menu, or Launchpad. Your PDFs and notes are saved locally on your laptop in QuoteBook's app-data folder.
-
-## Web Version
-
-QuoteBook can also be hosted as an installable web app. After someone opens it from a hosted URL, they can install it from the browser and launch it from their laptop like a normal app.
-
-To publish the web version without a backend, host the static frontend files with GitHub Pages, Netlify, Vercel, or any static web host:
-
-```text
-frontend/
+```mermaid
+flowchart LR
+  UI["Frontend<br/>vanilla JS, TipTap editor,<br/>PDF.js, Tesseract.js"] -->|same-origin JSON API| API["Django backend<br/>Waitress server"]
+  API --> DB[("SQLite<br/>+ PDF files")]
+  UI -.->|offline fallback| IDB[("IndexedDB")]
+  E["Electron shell"] --> UI
+  E -->|starts| API
 ```
 
-Static hosting uses the browser's local storage fallback, so each person's books, PDFs, and notes stay on their own laptop.
+The same frontend runs three ways: inside the desktop app, against `run.py` during development, or as a static site that stores everything in the browser.
 
-## Run Locally For Development
+## Run from source
 
-Use this if you want to run QuoteBook from the project files.
-
-You need Python 3.10 or newer. From the project root, run one command:
+You need Python 3.10 or newer.
 
 ```bash
-python3 run.py
+python3 run.py          # on Windows: python run.py
 ```
 
-On Windows, run:
+Then open <http://localhost:8000>. The first launch creates a `.venv`, installs Django and prepares the database, so it can take a minute. Use `PORT=8002 python3 run.py` if port 8000 is busy.
+
+## Testing
 
 ```bash
-python run.py
+make harness-fast        # static checks and Django tests
+make harness             # everything, including Playwright end-to-end and Electron checks
+npm run eval             # search quality report
+npm run eval:label       # label passage relationships for the evaluation set
 ```
 
-Then open:
+The browser tests start Django with a throwaway data folder, so your own library is never touched. After changing `frontend/editor-source.js`, rebuild the editor bundle with `npm run build:editor` and commit it.
 
-```text
-http://localhost:8000
-```
+## Installing on macOS
 
-The first launch may take a minute because QuoteBook creates a local `.venv`, installs Django, and prepares the SQLite database.
+If macOS says it cannot verify QuoteBook, the build is unsigned. Open **System Settings > Privacy & Security**, find the message about QuoteBook and click **Open Anyway**. Older Intel Macs should use `QuoteBook-mac-x64.dmg` from the [latest release](https://github.com/EricZzzz-sleep/QuoteBook/releases/latest).
 
-If port `8000` is busy, choose another port:
+<details>
+<summary>Signing and releasing</summary>
 
-```bash
-PORT=8002 python3 run.py
-```
+Installers are built by the `Build desktop installers` workflow after each push to `main`. If a download link returns 404, that workflow has not finished yet.
 
-If you already use Make, this also works:
+To sign and notarize the Mac app, add these repository secrets and rerun the workflow: `MAC_CERTIFICATE` (Developer ID Application `.p12`, base64 encoded), `MAC_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`.
+</details>
 
-```bash
-make run
-```
+## Where your data lives
 
-If you prefer to run Django manually:
+- **Desktop app:** PDFs, quotes and documents are stored in QuoteBook's app-data folder.
+- **Running from source:** `backend/db.sqlite3` and `backend/uploads/pdfs/`. Uploaded PDFs are ignored by git.
+- **Browser only:** IndexedDB, separate for each address and port.
 
-```bash
-.venv/bin/python -m pip install -r backend/requirements.txt
-cd backend
-../.venv/bin/python manage.py migrate
-../.venv/bin/python manage.py runserver 8000
-```
+## License
 
-## Main Pages
-
-- Writing desk: `http://localhost:8000/`
-- Document editor: opened from the writing desk (`editor.html?id=…`)
-- Synthesis table: `http://localhost:8000/synthesis.html`
-- Quote library: `http://localhost:8000/notes.html`
-- Shelf: `http://localhost:8000/shelf.html`
-- Old Study links redirect to the writing desk.
-- Book quotes: opened from the PDF reader
-- PDF reader: opened from Shelf or a quote link
-
-## Storage Notes
-
-In the desktop app, uploaded PDFs and book metadata are saved in QuoteBook's app-data folder.
-
-When running Django locally, uploaded PDFs are saved to `backend/uploads/pdfs/`, and book metadata is stored in `backend/db.sqlite3`.
-
-If the backend is unavailable, the frontend falls back to browser IndexedDB storage. Browser storage is separated by origin, so `http://localhost:8000/` and `http://localhost:8002/` have different local libraries.
-
-Uploaded PDFs are ignored by git except for `.gitkeep`, so local reading files do not become project changes.
-
-## Editor Development
-
-The editor uses Tiptap 3 with a locally bundled custom quote block. The generated `frontend/assets/editor.bundle.js` is checked in so serving `frontend/` works without a runtime CDN dependency for the editor.
-
-After changing `frontend/editor-source.js` or its imported helpers:
-
-```bash
-npm ci
-npm run build:editor
-npm run check:frontend
-```
-
-Commit the rebuilt bundle with its source changes. Desktop builds rebuild the editor automatically before packaging the backend. The PDF reader retains its existing PDF.js and OCR dependencies.
-
-## Document Storage and Recovery
-
-Desktop and Django installations save documents and manual quotes in SQLite. Browser-only installations use new stores in the existing IndexedDB notebook; uploaded PDFs and saved captures keep their existing storage and IDs.
-
-The editor writes a recovery copy on each change before sending serialized backend saves after a short pause. If the server is unavailable, the document stays bound to the same backend ID and its recovery copy survives a reload. Use **Retry** when the server returns. A revision conflict preserves your local draft and offers **Save a copy**, rather than replacing the other version. If browser storage itself fails, keep the page open and export the draft.
-
-Browser-only documents remain on their original browser origin. There is no cloud sync or cross-device collaboration. Keep the same hostname and port to return to the same browser notebook.
-
-## Testing & Verification Harness
-
-```bash
-# Fast static + backend checks (L1 + L2)
-make harness-fast
-
-# Full 4-layer verification harness (L1-L4: hygiene, backend security/concurrency/API,
-# dual-network Playwright E2E + axe-core WCAG 2.1 AA, Electron policy & Waitress smoke)
-make harness
-```
-
-Search quality is scored separately; see [`eval/README.md`](eval/README.md).
-
-Individual commands:
-
-```bash
-.venv/bin/python backend/manage.py test books
-npm run build:vendor
-npm run build:editor
-npm run check:frontend
-npm run check:desktop
-npx playwright install chromium
-npm run test:browser
-```
-
-The browser suite launches Django with a disposable data directory, leaving your personal library untouched. It covers cross-text writing, rich formatting, source navigation, manual/PDF quote edits, snapshot preservation, autosave failure and conflict recovery, legacy project conversion, export, mobile layouts, and accessibility. To use an installed Chrome instead of Playwright Chromium, set `PLAYWRIGHT_CHANNEL=chrome`.
-
-## My Contribution
-
-- Designed the reading notebook experience and core user flow.
-- Built the saved-page and PDF reader interactions.
-- Implemented quote capture, tagging, quote management, and PDF export.
-- Added cross-book keyword search and Markdown evidence briefs.
-- Built Study analytics for reading time, daily pages, saved quotes, and finish-date goals.
-- Built the Django API and local storage fallback behavior.
-- Created project documentation and testing notes.
-
-## Future Improvements
-
-- Import web articles as sources.
-- Compare full texts side by side.
-- Restore complete notebook backups, including PDF files.
+[MIT](LICENSE)
