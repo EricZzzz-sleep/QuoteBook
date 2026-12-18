@@ -175,21 +175,21 @@ export function buildCitationIndex(documents) {
   const index = new Map();
   for (const doc of documents || []) {
     if (!doc?.id || !doc?.content) continue;
-    const seen = new Set();
+    // One backlink per quote per document; a block quote wins over an inline cite.
+    const seen = new Map();
     const walk = (node) => {
       if (!node || typeof node !== 'object') return;
       if (node.type === 'sourcedQuote' && node.attrs?.key) {
-        seen.add(`${node.attrs.key}||block`);
+        seen.set(node.attrs.key, 'block');
       } else if (node.type === 'inlineCitation' && Array.isArray(node.attrs?.items)) {
         for (const item of node.attrs.items) {
-          if (item?.key) seen.add(`${item.key}||inline`);
+          if (item?.key && !seen.has(item.key)) seen.set(item.key, 'inline');
         }
       }
       if (Array.isArray(node.content)) node.content.forEach(walk);
     };
     walk(doc.content);
-    for (const pair of [...seen].sort()) {
-      const [key, type] = pair.split('||');
+    for (const [key, type] of [...seen].sort(([a], [b]) => a.localeCompare(b))) {
       if (!index.has(key)) index.set(key, []);
       index.get(key).push({ documentId: String(doc.id), title: doc.title || 'Untitled document', type });
     }

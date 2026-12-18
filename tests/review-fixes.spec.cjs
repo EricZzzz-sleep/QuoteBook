@@ -170,3 +170,16 @@ test('pressing Enter between keywords in the reader keeps them as separate tags'
   const book = (await (await request.get(`/api/books/${bookId}/`)).json()).book;
   expect(book.notes[0].tags).toEqual(['attention', 'simplicity', 'focus']);
 });
+
+test('a quote used twice in one document gets a single "Cited in" backlink', async ({ page }) => {
+  await gotoReady(page, '/');
+  const refs = await page.evaluate(async () => {
+    const { buildCitationIndex } = await import('/writing-store.js');
+    const content = { type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'inlineCitation', attrs: { items: [{ key: 'q1' }] } }] },
+      { type: 'sourcedQuote', attrs: { key: 'q1' } },
+    ] };
+    return buildCitationIndex([{ id: 'd1', title: 'Draft', content }, { id: 'd2', title: 'Other', content }]).get('q1');
+  });
+  expect(refs.map(r => r.documentId)).toEqual(['d1', 'd2']);
+});
